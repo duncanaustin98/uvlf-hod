@@ -80,6 +80,7 @@ Usage (run as a script so multiprocessing works):
     python examples/fit_uvlf.py --z all --joint --processes 8   # jointly
     python examples/fit_uvlf.py --z all --joint --no-evolve sigma_UV
     python examples/fit_uvlf.py --z 7 --lit --processes 8   # + bright end
+    python examples/fit_uvlf.py --z all --joint --sampler dynesty --processes 16
 
 ``--joint`` with a single bin runs the ordinary single-z fit (no evolution).
 
@@ -176,6 +177,26 @@ then the plots are written when the run finishes, or when it is stopped with
 Ctrl-C or ``kill <pid>`` (SIGTERM, also sent by SLURM at walltime). In that
 case they use the chain saved so far.
 
+Nested sampling (``--sampler dynesty``) replaces emcee by dynesty's static
+nested sampler (``--nlive`` live points, ``--ns-bound``, ``--ns-sample``,
+and ``--ns-slices`` slice steps per new point for ``rslice`` / ``slice``),
+run until the remaining evidence is below ``--dlogz`` (default 0.1). It gives
+the Bayesian evidence ln Z as well as the posterior, and its runs go in a
+separate tree, ``examples/outputs/dynesty/<data>_UVLF/`` (otherwise laid out
+as above, per-z and ``joint_powerlaw``), so they never share a folder with
+emcee chains. The
+sampler state is checkpointed every ``--checkpoint-every`` seconds (default
+60) to ``dynesty_checkpoint.pkl``, written atomically: after Ctrl-C, ``kill``
+(SIGTERM, also sent by SLURM at walltime) or ``kill -9``, re-running the same
+command resumes from the last checkpoint rather than starting again.
+``nested_state.json`` holds the run settings (a resume with different ones is
+refused, or goes to a new ``_n`` folder), whether the run is complete, ln Z
+and its error. A finished run also writes ``nested_results.pkl`` (dynesty
+Results), ``posterior.npz`` (equal-weight samples and ln Z, readable without
+dynesty), the usual plots from the equal-weight posterior, and
+``nested_run.pdf`` (dynesty's run plot) instead of ``convergence.pdf``. An
+interrupted run writes no fit or plots (it has no posterior yet).
+
 Every fit discards burn-in and thins as galfind's ``MCMC_Fitter`` does: with
 tau the largest autocorrelation time (N/50 if emcee cannot yet estimate it
 reliably), the first 2 tau steps of each walker are dropped and the rest
@@ -200,6 +221,7 @@ sys.path.insert(0, str(REPO / "examples"))
 from halogal.inference import (  # noqa: E402
     Parameter, ParameterSet, Uniform,
     ModelParametrization, Dataset, GaussianLikelihood, EmceeSampler,
+    DynestySampler,
 )
 from halogal.inference.parametrization import HOD_PARAM_SPEC  # noqa: E402
 from halogal.dust import (DEFAULT_DUST, BetaDust, LinearBetaMUV,  # noqa: E402
@@ -671,14 +693,21 @@ def plot_corner(result, truths, path, header, fixed_txt=""):
     )
     ex = result.extras
     n_steps = ex["n_iterations"]
-    # The emcee tau estimate itself (no N/50 fallback, which would make this
-    # ratio identically 1): convergence needs N_steps / (50 tau_max) > 1.
-    tau_est = float(np.max(ex["autocorr_time"]))
-    chain_txt = (
-        rf"$N_{{\rm walkers}}$ = {ex['nwalkers']}, "
-        rf"$N_{{\rm steps}}$ = {n_steps}" "\n"
-        rf"$N_{{\rm steps}}/(50\,\tau_{{\max}})$ = "
-        f"{n_steps / (50 * tau_est):.2f}")
+    if result.backend == "dynesty":
+        chain_txt = (
+            rf"nested sampling: $N_{{\rm live}}$ = {ex['nlive']}, "
+            f"{n_steps} iterations\n"
+            rf"$\ln Z$ = {result.log_evidence:.2f} $\pm$ "
+            f"{result.log_evidence_err:.2f}, ESS = {ex['ess']:.0f}")
+    else:
+        # The emcee tau estimate itself (no N/50 fallback, which would make
+        # this ratio identically 1): convergence needs N_steps/(50 tau_max) > 1.
+        tau_est = float(np.max(ex["autocorr_time"]))
+        chain_txt = (
+            rf"$N_{{\rm walkers}}$ = {ex['nwalkers']}, "
+            rf"$N_{{\rm steps}}$ = {n_steps}" "\n"
+            rf"$N_{{\rm steps}}/(50\,\tau_{{\max}})$ = "
+            f"{n_steps / (50 * tau_est):.2f}")
     # To the right of the grid, so it never overlaps a panel whatever the
     # number of free parameters (savefig's tight bbox widens the figure).
     fig.text(1.0, 0.98,
@@ -1478,6 +1507,8 @@ def make_plots(result, burnin, chain_source, ctx, n_draws, grid_step=0.1):
     plot_galaxy_bias(result, ctx["like"], ctx["dataset"], ctx["shuntov"],
                      a.z, a.muv_max, a.outdir / "galaxy_bias.pdf",
                      grid_step=grid_step, **common)
+    if chain_source is None:   # dynesty: no chain (see run_nested)
+        return gof, None
     conv = plot_convergence(chain_source, result.names, burnin,
                             a.outdir / "convergence.pdf",
                             check_every=a.check_every)
@@ -1804,7 +1835,7 @@ def checkpoint_state(path):
     return n, (json.loads(stored) if stored is not None else None)
 
 
-def choose_run_dir(fixed_dir, base, settings, data):
+def choose_run_dir(fixed_dir, base, settings, data, sampler="emcee"):
     """Run folder within ``fixed_dir`` for these settings and data.
 
     Tries ``base`` (e.g. ``z=7``, or ``z=7+8+9`` for a joint fit), then
@@ -1824,10 +1855,15 @@ def choose_run_dir(fixed_dir, base, settings, data):
             print(f"  {run_dir.name}: fitted data differ")
             k += 1
             continue
-        ck = run_dir / "chain.h5"
-        if not ck.exists():
-            return run_dir, "new" if not run_dir.exists() else "existing"
-        n, stored = checkpoint_state(ck)
+        if sampler == "dynesty":
+            n, stored = nested_state_summary(run_dir)
+            if n is None:
+                return run_dir, "new" if not run_dir.exists() else "existing"
+        else:
+            ck = run_dir / "chain.h5"
+            if not ck.exists():
+                return run_dir, "new" if not run_dir.exists() else "existing"
+            n, stored = checkpoint_state(ck)
         if n == 0 or stored is None or stored == settings:
             return run_dir, "existing"
         diff = sorted(k_ for k_ in set(stored) | set(settings)
@@ -2297,6 +2333,8 @@ def make_joint_plots(result, burnin, chain_source, ctx):
                            zdir / "auv_mhalo.pdf", **common)
         plot_galaxy_bias(result, like, dataset, refz, z, a.muv_max,
                          zdir / "galaxy_bias.pdf", **common)
+    if chain_source is None:   # dynesty: no chain (see run_nested)
+        return None
     return plot_convergence(chain_source, result.names, burnin,
                             a.outdir / "convergence.pdf",
                             check_every=a.check_every)
@@ -2341,8 +2379,9 @@ def run_joint(args):
     print("Free: " + ", ".join(params.names))
     record = joint_params_record(params, roles, zs, args.z_pivot,
                                  args.shuntov)
-    settings = {**joint_run_settings(args, params, datasets),
-                **literature_settings(lit_all)}
+    settings = sampler_settings(args, {
+        **joint_run_settings(args, params, datasets),
+        **literature_settings(lit_all)})
     data_rec = {k: np.concatenate([np.asarray(d[k], float) for d in fitted])
                 for k in DATA_ARRAYS}
     data_rec["z"] = np.concatenate([np.full(len(d["MUV"]), z)
@@ -2353,13 +2392,13 @@ def run_joint(args):
     if args.outdir is None:
         label = fixed_label(spec, args.shuntov, args.dust) + (
             f"_const={'+'.join(args.no_evolve)}" if args.no_evolve else "")
-        root = output_root(list(dict.fromkeys(d["name"]
-                                              for _, d in lit_all)))
+        root = sampler_root(output_root(list(dict.fromkeys(
+            d["name"] for _, d in lit_all))), args)
         fixed_dir = root / JOINT_DIR / label
         base = "z=" + "+".join(f"{z:g}" for z in zs)
         print(f"Choosing the output folder in {fixed_dir}:")
         args.outdir, how = choose_run_dir(fixed_dir, base, settings,
-                                          data_rec)
+                                          data_rec, sampler=args.sampler)
         print(f"  using {args.outdir.name} ({how})")
     args.outdir.mkdir(parents=True, exist_ok=True)
     print(f"Output folder: {args.outdir}")
@@ -2368,7 +2407,9 @@ def run_joint(args):
     if stored is not None and not data_matches(stored, data_rec):
         raise SystemExit(f"{params_path} holds different fitted data from "
                          "this run; use another --outdir.")
-    write_params(params_path, record, nwalkers=args.nwalkers)
+    write_params(params_path, record,
+                 nwalkers=(args.nwalkers if args.sampler == "emcee"
+                           else None))
     write_data(params_path, data_rec)
     write_literature(params_path, lit_all)
 
@@ -2544,6 +2585,44 @@ def parse_args():
                          "z=<z>[_n] (see "
                          "above); "
                          "giving --outdir skips that search")
+    ap.add_argument("--sampler", choices=("emcee", "dynesty"),
+                    default="emcee",
+                    help="'emcee' (default): ensemble MCMC, checkpointed to "
+                         "chain.h5; 'dynesty': nested sampling, which also "
+                         "gives the Bayesian evidence ln Z. dynesty runs go "
+                         "in their own outputs/dynesty/<data>_UVLF/... tree, are "
+                         "checkpointed every --checkpoint-every seconds and "
+                         "resume from the checkpoint when re-run (after "
+                         "Ctrl-C, kill or kill -9). --nwalkers, --nsteps, "
+                         "--init, --moves, --check-every and --no-converge "
+                         "only apply to emcee")
+    ap.add_argument("--nlive", type=int, default=500,
+                    help="dynesty: number of live points (default 500); part "
+                         "of the run settings")
+    ap.add_argument("--dlogz", type=float, default=0.1,
+                    help="dynesty: stop when the estimated remaining ln Z "
+                         "is below this (default 0.1). A finished run is not "
+                         "extended by a smaller value")
+    ap.add_argument("--ns-bound", default="multi",
+                    choices=("multi", "single", "balls", "cubes", "none"),
+                    help="dynesty bounding distribution (default multi: "
+                         "multiple ellipsoids); part of the run settings")
+    ap.add_argument("--ns-sample", default="auto",
+                    choices=("auto", "unif", "rwalk", "slice", "rslice"),
+                    help="dynesty sampling method (default auto: chosen by "
+                         "dynesty from the dimension); part of the run "
+                         "settings")
+    ap.add_argument("--ns-slices", type=int, default=None, metavar="N",
+                    help="dynesty, with --ns-sample rslice or slice: slice "
+                         "steps per new live point (default: dynesty's "
+                         "3 + number of free parameters). More slices make "
+                         "each new point closer to an independent draw, at a "
+                         "cost proportional to N; rerunning with 2-3x the "
+                         "default is the usual check that it was enough. "
+                         "Part of the run settings")
+    ap.add_argument("--checkpoint-every", type=float, default=60.0,
+                    help="dynesty: seconds between checkpoints (default 60); "
+                         "at most this much work is lost by a hard kill")
     ap.add_argument("--joint", action="store_true",
                     help="fit all --z bins at once, each free parameter A "
                          "evolving as A(z) = A(z_p) [(1+z)/(1+z_p)]^A_1 "
@@ -2582,6 +2661,14 @@ def parse_args():
         args.joint, args.no_evolve = False, []
     if args.no_evolve and not args.joint:
         ap.error("--no-evolve only applies to --joint fits")
+    if args.ns_slices is not None:
+        if args.ns_slices < 1:
+            ap.error("--ns-slices must be a positive integer")
+        if args.ns_sample not in ("rslice", "slice"):
+            ap.error("--ns-slices only applies to --ns-sample rslice or slice "
+                     f"(got --ns-sample {args.ns_sample})")
+        if args.sampler != "dynesty":
+            ap.error("--ns-slices only applies to --sampler dynesty")
     return args
 
 
@@ -2624,17 +2711,17 @@ def run_redshift(args):
 
     params = build_parameters(shuntov, spec)
     record = params_record(params, spec, z, args.shuntov)
-    settings = {**run_settings(args, params, dataset),
-                **literature_settings(lit)}
+    settings = sampler_settings(args, {**run_settings(args, params, dataset),
+                                       **literature_settings(lit)})
     data_rec = data_record(data_fit, args.muv_max)
     if args.outdir is None:
-        root = output_root([d["name"] for _, d in lit])
+        root = sampler_root(output_root([d["name"] for _, d in lit]), args)
         print(f"Choosing the output folder in {root}:")
         fixed_dir, how = choose_outdir(root, spec, record, z,
                                        args.shuntov, args.dust)
         print(f"  using {fixed_dir.name} ({how})")
         args.outdir, how = choose_run_dir(fixed_dir, z_folder(z), settings,
-                                          data_rec)
+                                          data_rec, sampler=args.sampler)
         print(f"  using {args.outdir.name} ({how})")
     args.outdir.mkdir(parents=True, exist_ok=True)
     print(f"Output folder: {args.outdir}")
@@ -2644,7 +2731,9 @@ def run_redshift(args):
         raise SystemExit(
             f"{params_path} holds different fitted data from this run; use "
             "another --outdir (or omit it to choose a folder automatically).")
-    write_params(params_path, record, nwalkers=args.nwalkers)
+    write_params(params_path, record,
+                 nwalkers=(args.nwalkers if args.sampler == "emcee"
+                           else None))
     write_data(params_path, data_rec)
     write_literature(params_path, lit)
     print(f"Fixed parameter values, priors, nwalkers and the "
@@ -2664,6 +2753,256 @@ def run_redshift(args):
             result, burnin, ck, ctx, n_draws=args.plot_draws)[1])
 
 
+# ---------------------------------------------------------------------------
+# Nested sampling with dynesty (--sampler dynesty)
+# ---------------------------------------------------------------------------
+# A dynesty run lives in its own output tree, examples/outputs/dynesty/
+# <data>_UVLF/..., laid out like the emcee one (examples/outputs/<data>_UVLF/
+# ...), so the two never share a folder. Files in the run folder:
+#   nested_state.json        run settings (as chain.h5's for emcee), whether
+#                            the run is complete, ln Z and run statistics,
+#                            and one entry per session (start/end/status)
+#   dynesty_checkpoint.pkl   full sampler state, rewritten every
+#                            --checkpoint-every seconds and at the end
+#   nested_results.pkl       dynesty Results of the finished run (pickle)
+#   posterior.npz            equal-weight posterior samples and ln Z
+#                            (InferenceResult.save; readable without dynesty)
+#   nested_run.pdf           dynesty run plot (replaces convergence.pdf)
+NESTED_DIR = "dynesty"
+NESTED_STATE = "nested_state.json"
+NESTED_CHECKPOINT = "dynesty_checkpoint.pkl"
+NESTED_RESULTS = "nested_results.pkl"
+NESTED_POSTERIOR = "posterior.npz"
+NESTED_RUN_PLOT = "nested_run.pdf"
+
+
+def sampler_settings(args, settings):
+    """Run settings for ``args.sampler``. emcee's are returned unchanged (so
+    existing chains still match); dynesty's drop ``nwalkers`` and add the
+    nested-sampling settings that define the run. ``--dlogz`` is not one of
+    them: like ``--nsteps`` for emcee, it only sets when to stop."""
+    import json
+
+    if args.sampler == "emcee":
+        return settings
+    out = {k: v for k, v in settings.items() if k != "nwalkers"}
+    out.update(sampler="dynesty", nlive=args.nlive, ns_bound=args.ns_bound,
+               ns_sample=args.ns_sample, ns_slices=args.ns_slices)
+    return json.loads(json.dumps(out))
+
+
+def sampler_root(root, args):
+    """Output root for ``args.sampler``: ``root`` (emcee), e.g.
+    ``examples/outputs/EPOCHS_DR2_UVLF``, or the same data folder under
+    ``examples/outputs/dynesty/`` (nested sampling), e.g.
+    ``examples/outputs/dynesty/EPOCHS_DR2_UVLF``."""
+    if args.sampler != "dynesty":
+        return root
+    return root.parent / NESTED_DIR / root.name
+
+
+def read_nested_state(run_dir):
+    """The run's ``nested_state.json`` as a dict, or None if absent."""
+    import json
+
+    path = Path(run_dir) / NESTED_STATE
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def write_nested_state(run_dir, state):
+    """Write ``nested_state.json`` atomically (temporary file + rename)."""
+    import json
+
+    path = Path(run_dir) / NESTED_STATE
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(state, indent=1) + "\n")
+    tmp.replace(path)
+
+
+def nested_state_summary(run_dir):
+    """``(progress, stored settings)`` of a dynesty run folder, as
+    :func:`checkpoint_state` for emcee: progress is None if the folder has
+    no run, 0 if one was set up but nothing was saved yet, else 1."""
+    state = read_nested_state(run_dir)
+    if state is None:
+        return None, None
+    done = (state.get("completed")
+            or (Path(run_dir) / NESTED_CHECKPOINT).exists())
+    return (1 if done else 0), state.get("settings")
+
+
+def nested_result(res, params, seed):
+    """Equal-weight posterior (an :class:`InferenceResult`) from dynesty
+    Results, so every plot can treat its samples as an ordinary chain."""
+    from dynesty.utils import resample_equal
+    from halogal.inference import InferenceResult
+
+    logz = float(res.logz[-1])
+    weights = np.exp(res.logwt - res.logz[-1])
+    weights /= weights.sum()
+    samples = resample_equal(res.samples, weights,
+                             rstate=np.random.default_rng(seed))
+    extras = {
+        "n_iterations": int(res.niter),
+        "nlive": int(res.nlive),
+        "ncall": int(np.sum(res.ncall)),
+        "information": float(res.information[-1]),
+        "efficiency": float(res.eff),
+        "ess": float(1.0 / np.sum(weights ** 2)),   # Kish effective size
+        "converged": True,
+    }
+    return InferenceResult(names=params.names, samples=samples,
+                           parameter_set=params, log_evidence=logz,
+                           log_evidence_err=float(res.logzerr[-1]),
+                           extras=extras, backend="dynesty")
+
+
+def run_nested(args, params, like, settings, plot_paths, plot_fn):
+    """Nested sampling (``--sampler dynesty``) in ``args.outdir``: start,
+    or resume from the checkpoint, run to ``--dlogz``, then write the fit,
+    ln Z and the plots. The dynesty counterpart of :func:`run_chain`.
+
+    Termination-safe: the sampler state is checkpointed every
+    ``--checkpoint-every`` seconds (atomically), so after Ctrl-C, ``kill``
+    (SIGTERM, also SLURM's walltime signal) or even ``kill -9``, re-running
+    the same command continues from the last checkpoint. An unfinished run
+    has no posterior or evidence yet, so it writes no fit or plots.
+    Returns "run", "converged" (already complete), or "interrupted".
+    """
+    import pickle
+    import time
+
+    outdir = args.outdir
+    checkpoint = outdir / NESTED_CHECKPOINT
+    results_path = outdir / NESTED_RESULTS
+    plot_paths = [p.with_name(NESTED_RUN_PLOT) if p.name == "convergence.pdf"
+                  else p for p in plot_paths]
+    now = lambda: time.strftime("%Y-%m-%dT%H:%M:%S")  # noqa: E731
+
+    if (outdir / "chain.h5").exists():
+        raise SystemExit(
+            f"{outdir} holds an emcee chain (chain.h5): nested-sampling runs "
+            "never share a folder with emcee ones. Omit --outdir (dynesty runs "
+            f"then go in outputs/{NESTED_DIR}/<data>_UVLF/...) or give another "
+            "one.")
+    state = read_nested_state(outdir)
+    if state is not None and state.get("settings") != settings:
+        stored = state.get("settings") or {}
+        lines = "\n".join(
+            f"  {k}: run {stored.get(k)!r}  vs  now {settings.get(k)!r}"
+            for k in sorted(set(stored) | set(settings))
+            if stored.get(k) != settings.get(k))
+        raise SystemExit(
+            f"Refusing to resume the nested-sampling run in {outdir}: it was "
+            f"run with different settings:\n{lines}\nUse another --outdir, or "
+            "delete the folder to start afresh.")
+    if state is None:
+        if checkpoint.exists():
+            raise SystemExit(
+                f"{checkpoint} exists but {outdir / NESTED_STATE} does not, so "
+                "its settings are unknown; delete it to start afresh.")
+        state = {"settings": settings, "completed": False, "sessions": []}
+        write_nested_state(outdir, state)
+
+    if state.get("completed") and results_path.exists():
+        source = "converged"
+        print(f"Nested sampling already complete (dlogz < {state['dlogz']:g}):"
+              " making the fit from its results without sampling.")
+        if args.dlogz < state["dlogz"]:
+            warnings.warn(
+                f"--dlogz {args.dlogz:g} is tighter than the {state['dlogz']:g} "
+                "this run finished at; a finished run is not extended. Use "
+                "another --outdir (or delete this folder) to rerun.",
+                RuntimeWarning)
+        with open(results_path, "rb") as fh:
+            res = pickle.load(fh)
+    else:
+        resumed = checkpoint.exists()
+        print(("Resuming nested sampling from " + str(checkpoint)
+               + " (--nlive, --ns-bound, --ns-sample, --ns-slices and --seed "
+               "are those of "
+               f"the checkpointed run; it now uses {args.processes} "
+               "process(es))") if resumed else
+              f"Starting nested sampling: nlive={args.nlive}, "
+              f"bound={args.ns_bound}, sample={args.ns_sample}"
+              + (f", slices={args.ns_slices}" if args.ns_slices else ""))
+        print(f"dynesty: stop at dlogz < {args.dlogz:g}, processes="
+              f"{args.processes}, checkpoint every {args.checkpoint_every:g} s "
+              f"to {checkpoint}. Ctrl-C / kill stops it; re-run the same "
+              "command to resume.", flush=True)
+        state["sessions"].append({"started": now(), "resumed": resumed,
+                                  "processes": args.processes,
+                                  "dlogz": args.dlogz})
+        write_nested_state(outdir, state)
+        t0 = time.time()
+        try:
+            out = DynestySampler(params, like).run(
+                nlive=args.nlive,
+                processes=args.processes if args.processes > 1 else None,
+                dlogz=args.dlogz, print_progress=True, seed=args.seed,
+                checkpoint_file=checkpoint,
+                checkpoint_every=args.checkpoint_every, resume=True,
+                bound=args.ns_bound, sample=args.ns_sample,
+                slices=args.ns_slices)
+        except KeyboardInterrupt:
+            state["sessions"][-1].update(ended=now(), status="interrupted",
+                                         wall_s=round(time.time() - t0, 1))
+            write_nested_state(outdir, state)
+            saved = (f"the sampler state saved at the last checkpoint (written "
+                     f"every {args.checkpoint_every:g} s) is in {checkpoint}"
+                     if checkpoint.exists() else
+                     "no checkpoint had been written yet")
+            print(f"\nInterrupted: {saved}. Re-run the same command to resume."
+                  " An unfinished nested-sampling run has no posterior or "
+                  "evidence, so no fit or plots are written.")
+            return "interrupted"
+        res = out.extras["results"]
+        tmp = results_path.with_name(results_path.name + ".tmp")
+        with open(tmp, "wb") as fh:
+            pickle.dump(res, fh)
+        tmp.replace(results_path)
+        state["sessions"][-1].update(ended=now(), status="completed",
+                                     wall_s=round(time.time() - t0, 1))
+        state.update(
+            completed=True, dlogz=args.dlogz, logz=float(res.logz[-1]),
+            logz_err=float(res.logzerr[-1]), niter=int(res.niter),
+            ncall=int(np.sum(res.ncall)),
+            information=float(res.information[-1]), eff=float(res.eff))
+        write_nested_state(outdir, state)
+        source = "run"
+
+    # ---- the fit ---------------------------------------------------------
+    result = nested_result(res, params, args.seed)
+    result.save(str(outdir / NESTED_POSTERIOR))
+    ex = result.extras
+    print(result)
+    print(f"ln Z = {result.log_evidence:.3f} +- {result.log_evidence_err:.3f} "
+          f"| iterations: {ex['n_iterations']} | likelihood calls: "
+          f"{ex['ncall']} | information H = {ex['information']:.2f} nats | "
+          f"effective sample size: {ex['ess']:.0f}")
+    gof = goodness_of_fit(like.chi2(result.median_params()),
+                          like.ndata, len(result.names))
+    print(f"At the posterior median: chi2 = {gof['chi2']:.2f} for "
+          f"{like.ndata} points - {len(result.names)} free = "
+          f"{gof['dof']} dof; reduced chi2 = {gof['chi2_red']:.2f}; "
+          f"p-value = {gof['p_value']:.3g} ({gof['n_sigma']:.1f} sigma)")
+
+    # ---- the plots -------------------------------------------------------
+    if (source == "converged" and not args.replot
+            and all(p.exists() for p in plot_paths)):
+        print("Nested sampling already complete and its plots exist: not "
+              "remaking them (use --replot to force).")
+        return source
+    print("Making plots...", flush=True)
+    plot_fn(result, 0, None)   # no chain: no burn-in, no convergence plot
+    from dynesty import plotting as dyplot
+    fig, _ = dyplot.runplot(res)
+    fig.savefig(outdir / NESTED_RUN_PLOT, bbox_inches="tight")
+    plt.close(fig)
+    print("Saved " + ", ".join(str(p) for p in plot_paths))
+    return source
+
+
 def run_chain(args, params, like, settings, ref, ref_named, plot_paths,
               plot_fn):
     """Sample (or resume) the chain in ``args.outdir``, then write the fit
@@ -2675,6 +3014,14 @@ def run_chain(args, params, like, settings, ref, ref_named, plot_paths,
     Returns how the posterior was obtained (see :func:`run_redshift`).
     """
     print(f"Log-likelihood at {ref} values:", like.check(ref_named))
+    if args.sampler == "dynesty":
+        return run_nested(args, params, like, settings, plot_paths, plot_fn)
+    if any((args.outdir / f).exists() for f in (NESTED_STATE,
+                                                NESTED_CHECKPOINT)):
+        raise SystemExit(
+            f"{args.outdir} holds a nested-sampling (dynesty) run: emcee "
+            "chains never share a folder with dynesty ones. Use --sampler "
+            "dynesty to continue it, or give another --outdir.")
     params_path = args.outdir / "params.h5"
     converge = not args.no_converge
     checkpoint = args.outdir / "chain.h5"

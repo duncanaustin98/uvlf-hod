@@ -342,7 +342,8 @@ class DynestySampler(_BaseSampler):
 
     def run(self, nlive=500, processes=None, pool=None, queue_size=None,
             dlogz=0.01, maxiter=None, maxcall=None, print_progress=True,
-            seed=None, **kwargs):
+            seed=None, checkpoint_file=None, checkpoint_every=60,
+            resume=True, save_bounds=False, **kwargs):
         """Run nested sampling to a stopping criterion.
 
         Parameters
@@ -370,7 +371,26 @@ class DynestySampler(_BaseSampler):
         print_progress : bool, optional
             Print the live progress summary.
         seed : int, optional
-            Random seed.
+            Random seed (a new run only; a resumed run continues the random
+            state stored in its checkpoint).
+        checkpoint_file : str or Path, optional
+            If given, the full sampler state is saved here every
+            ``checkpoint_every`` seconds and at the end of the run (dynesty
+            writes a temporary file and renames it, so a kill during a save
+            leaves the previous checkpoint intact).
+        checkpoint_every : float, optional
+            Seconds between checkpoints. Default 60.
+        resume : bool, optional
+            If True (default) and ``checkpoint_file`` exists, restore the
+            sampler from it and continue the run where it stopped, instead
+            of starting afresh. ``nlive`` and ``**kwargs`` are then those of
+            the checkpointed run; ``seed`` is ignored. With ``processes`` (or
+            ``pool`` and ``queue_size``), the resumed run proposes that many
+            points in parallel, whatever the checkpointed run used.
+        save_bounds : bool, optional
+            Keep every bounding distribution in the results (dynesty's
+            default is True). False (default here) keeps checkpoints small
+            and fast to write; only bound diagnostics plots need them.
         **kwargs
             Forwarded to ``dynesty.NestedSampler``.
 
@@ -378,12 +398,20 @@ class DynestySampler(_BaseSampler):
         -------
         InferenceResult
             With ``log_evidence`` / ``log_evidence_err`` populated and
-            importance ``weights`` attached.
+            importance ``weights`` attached. ``extras["resumed"]`` says
+            whether the run continued from ``checkpoint_file``.
         """
+        import os
+
         import dynesty
+        from dynesty.utils import restore_sampler
 
         if processes is not None and pool is not None:
             raise ValueError("Pass either 'processes' or 'pool', not both")
+        if checkpoint_file is not None:
+            checkpoint_file = os.fspath(checkpoint_file)
+        restore = bool(resume and checkpoint_file is not None
+                       and os.path.exists(checkpoint_file))
 
         ndim = self.parameter_set.ndim
         # Fail fast on setup errors, in this process (see EmceeSampler.run).
@@ -403,25 +431,46 @@ class DynestySampler(_BaseSampler):
             )
 
         rstate = np.random.default_rng(seed)
-        finished = False
         try:
-            sampler = dynesty.NestedSampler(
-                loglike,
-                ptform,
-                ndim,
-                nlive=nlive,
-                pool=pool,
-                queue_size=queue_size,
-                rstate=rstate,
-                **kwargs,
-            )
+            if restore:
+                # The pickled sampler holds the live points, dead points and
+                # random state; only the pool is re-attached.
+                import warnings
+                with warnings.catch_warnings():
+                    # dynesty keeps the checkpointed queue size and warns if
+                    # it differs from this session's pool; it is reset below.
+                    warnings.filterwarnings(
+                        "ignore", message="Restoring the sampler with the "
+                                          "original queue_size")
+                    sampler = restore_sampler(checkpoint_file, pool=pool)
+                if queue_size is not None and queue_size != sampler.queue_size:
+                    # Propose as many points in parallel as this session has
+                    # workers (e.g. a run started on 4 cores and resumed on
+                    # 16), instead of dynesty's default of keeping the
+                    # checkpointed queue size. Points already queued stay
+                    # valid; the queue is simply refilled to the new size.
+                    sampler.queue_size = queue_size
+            else:
+                sampler = dynesty.NestedSampler(
+                    loglike,
+                    ptform,
+                    ndim,
+                    nlive=nlive,
+                    pool=pool,
+                    queue_size=queue_size,
+                    rstate=rstate,
+                    **kwargs,
+                )
             sampler.run_nested(
                 dlogz=dlogz,
                 maxiter=maxiter,
                 maxcall=maxcall,
                 print_progress=print_progress,
+                save_bounds=save_bounds,
+                checkpoint_file=checkpoint_file,
+                checkpoint_every=checkpoint_every,
+                resume=restore,
             )
-            finished = True
         finally:
             if own_pool is not None:
                 own_pool.__exit__(None, None, None)  # terminate + join
@@ -432,7 +481,7 @@ class DynestySampler(_BaseSampler):
         # Normalised importance weights.
         weights = np.exp(res.logwt - logz)
 
-        extras = {"results": res, "sampler": sampler}
+        extras = {"results": res, "sampler": sampler, "resumed": restore}
         return InferenceResult(
             names=self.parameter_set.names,
             samples=res.samples,
