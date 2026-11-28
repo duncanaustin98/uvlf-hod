@@ -91,7 +91,9 @@ free parameter A evolving as a power law normalised at ``--z-pivot`` z_p
 and, for the masses, log10 M(z) = log10 M(z_p) + logM_1 log10((1+z)/(1+z_p)).
 The sampled coefficients are ``<x>_0`` = A(z_p), with the single-z prior of
 A (PRIORS), and ``<x>_1`` = the exponent, with EXPONENT_PRIOR (flat in
-[-5, 5]). ``--no-evolve NAME`` keeps a free parameter constant in z (its
+[-10, 10]; ``--exponent-prior LO HI`` for another range, e.g. ``-5 5`` to
+resume or rebuild runs made before the default was widened, as the prior is
+part of the run settings). ``--no-evolve NAME`` keeps a free parameter constant in z (its
 exponent fixed at 0). Fixed parameters follow the Shuntov+25 linear evolution
 (``--shuntov evo``), or are constant in z (a ``--shuntov`` bin, or
 ``--fix NAME=VALUE``). Outputs go to ``<data>_UVLF/joint_powerlaw/
@@ -1878,11 +1880,15 @@ def choose_run_dir(fixed_dir, base, settings, data, sampler="emcee"):
 # Each free parameter A evolves as A(z) = A_0 ((1+z)/(1+z_p))^A_1, with the
 # pivot z_p = --z-pivot (default 7, the lowest EPOCHS-v2 bin). A_0, the value
 # at z_p, has the single-z prior of A (PRIORS); the exponent A_1 has
-# EXPONENT_PRIOR. For masses, log10 M(z) = logM_0 + logM_1 log10((1+z)/(1+z_p)).
+# EXPONENT_PRIOR (or --exponent-prior LO HI). For masses,
+# log10 M(z) = logM_0 + logM_1 log10((1+z)/(1+z_p)).
+# The default was Uniform(-5, 5) until 2026-11-28; runs made with it record
+# that prior in their settings, so resume or rebuild them with
+# --exponent-prior -5 5.
 # Fixed parameters follow the Shuntov+25 linear evolution (--shuntov evo), or
 # are constant in z (a --shuntov bin, or --fix NAME=VALUE). --no-evolve NAME
 # keeps a free parameter constant in z (exponent fixed at 0).
-EXPONENT_PRIOR = Uniform(-5.0, 5.0)
+EXPONENT_PRIOR = Uniform(-10.0, 10.0)
 JOINT_DIR = "joint_powerlaw"   # subfolder of output_root() for joint fits
 JOINT_PLOT_KINDS = ("uvlf_residuals", "sfe_mhalo", "muv_mhalo", "galaxy_bias")
 
@@ -1934,7 +1940,8 @@ def shuntov_powerlaw(source, zs, z_pivot):
     return out
 
 
-def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=()):
+def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
+                           exponent_prior=None):
     """ParameterSet of a joint power-law fit, and the role of each name.
 
     Free parameters (not in ``spec``): ``<x>_0`` with prior PRIORS[x] and
@@ -1964,7 +1971,8 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=()):
                 roles[name] = (sample, method)
             continue
         amp, exp = f"{sample}_0", f"{sample}_1"
-        for name, prior in ((amp, PRIORS[sample]), (exp, EXPONENT_PRIOR)):
+        exp_prior = EXPONENT_PRIOR if exponent_prior is None else exponent_prior
+        for name, prior in ((amp, PRIORS[sample]), (exp, exp_prior)):
             if name == exp and sample in no_evolve:
                 params.append(Parameter(name, fixed=True, value=0.0))
                 roles[name] = (sample, "no_evolve")
@@ -2340,6 +2348,13 @@ def make_joint_plots(result, burnin, chain_source, ctx):
                             check_every=a.check_every)
 
 
+def exponent_prior(args):
+    """Prior of the power-law exponents: ``--exponent-prior LO HI``, or
+    :data:`EXPONENT_PRIOR`."""
+    lims = getattr(args, "exponent_prior", None)
+    return EXPONENT_PRIOR if lims is None else Uniform(*lims)
+
+
 def run_joint(args):
     """Fit all ``args.redshifts`` bins at once with power-law evolution.
 
@@ -2374,8 +2389,11 @@ def run_joint(args):
     lit = {z: literature_sets(args.lit, z, args.muv_max) for z in zs}
     lit_all = [item for z in zs for item in lit[z]]
 
-    params, roles = build_joint_parameters(spec, args.shuntov, zs,
-                                           args.z_pivot, args.no_evolve)
+    params, roles = build_joint_parameters(
+        spec, args.shuntov, zs, args.z_pivot, args.no_evolve,
+        exponent_prior=exponent_prior(args))
+    print("Exponent prior (each evolving parameter): "
+          f"{exponent_prior(args)!r}")
     print("Free: " + ", ".join(params.names))
     record = joint_params_record(params, roles, zs, args.z_pivot,
                                  args.shuntov)
@@ -2630,6 +2648,12 @@ def parse_args():
     ap.add_argument("--z-pivot", type=float, default=7.0,
                     help="--joint: pivot redshift z_p where each power law "
                          "is normalised (default 7)")
+    ap.add_argument("--exponent-prior", type=float, nargs=2, default=None,
+                    metavar=("LO", "HI"),
+                    help="--joint: flat prior of every power-law exponent "
+                         "(default Uniform(-10, 10)). Part of the run "
+                         "settings: runs made with the earlier default need "
+                         "--exponent-prior -5 5 to resume")
     ap.add_argument("--no-evolve", action="append", default=[],
                     metavar="NAME",
                     help="--joint: keep free parameter NAME constant in z "
@@ -2661,6 +2685,12 @@ def parse_args():
         args.joint, args.no_evolve = False, []
     if args.no_evolve and not args.joint:
         ap.error("--no-evolve only applies to --joint fits")
+    if args.exponent_prior is not None:
+        if not args.joint:
+            ap.error("--exponent-prior only applies to --joint fits")
+        if not args.exponent_prior[0] < 0.0 < args.exponent_prior[1]:
+            ap.error("--exponent-prior LO HI needs LO < 0 < HI (an exponent "
+                     "of 0, no evolution, must lie inside the prior)")
     if args.ns_slices is not None:
         if args.ns_slices < 1:
             ap.error("--ns-slices must be a positive integer")
