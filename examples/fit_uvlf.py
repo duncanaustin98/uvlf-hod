@@ -241,9 +241,12 @@ from austin26_data import (  # noqa: E402
 # default (FIXED_SHUNTOV) are only sampled when freed with ``--free``; their
 # ranges are wide and cover the Shuntov+25 values at all EPOCHS-v2 redshifts
 # (b 0.22-0.55, logMcut 10.9-15.6, logMsat 12.8-13.1, asat 0.84-1.06).
+# logMc was Uniform(10, 14) until 2026-11-29, when the posteriors piled up
+# against its lower edge; runs made with it record that prior in their
+# settings, so resume or rebuild them with --logMc-prior 10 14.
 PRIORS = {
     "eps0": Uniform(1e-6, 100.0),
-    "logMc": Uniform(10.0, 14.0),
+    "logMc": Uniform(8.0, 14.0),
     "a": Uniform(0.0, 2.0),
     "b": Uniform(0.0, 2.0),
     "sigma_UV": Uniform(1e-3, 10.0),
@@ -626,12 +629,23 @@ def shuntov_method(source):
     return "Shuntov25" if source == "evo" else f"Shuntov25_{source}"
 
 
-def build_parameters(shuntov, spec=None):
-    """Free parameters (all not in ``spec``) with their PRIORS; fixed ones at
-    their Shuntov+25 value (``None`` in ``spec``) or the explicit value."""
+def param_priors(args=None):
+    """:data:`PRIORS`, with ``--logMc-prior LO HI`` applied if given."""
+    priors = dict(PRIORS)
+    lims = getattr(args, "logMc_prior", None)
+    if lims is not None:
+        priors["logMc"] = Uniform(*lims)
+    return priors
+
+
+def build_parameters(shuntov, spec=None, priors=None):
+    """Free parameters (all not in ``spec``) with their ``priors`` (default
+    :data:`PRIORS`); fixed ones at their Shuntov+25 value (``None`` in
+    ``spec``) or the explicit value."""
     spec = fixed_spec() if spec is None else spec
+    priors = PRIORS if priors is None else priors
     params = []
-    for name, prior in PRIORS.items():
+    for name, prior in priors.items():
         if name in spec or name not in fit_names(spec):
             continue
         # Start walkers at the Shuntov+25 value when it lies inside the prior.
@@ -1941,10 +1955,11 @@ def shuntov_powerlaw(source, zs, z_pivot):
 
 
 def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
-                           exponent_prior=None):
+                           exponent_prior=None, priors=None):
     """ParameterSet of a joint power-law fit, and the role of each name.
 
-    Free parameters (not in ``spec``): ``<x>_0`` with prior PRIORS[x] and
+    Free parameters (not in ``spec``): ``<x>_0`` with prior ``priors[x]``
+    (default :data:`PRIORS`) and
     ``<x>_1`` with EXPONENT_PRIOR (fixed at 0 if in ``no_evolve``). Fixed
     ones: their linear-law coefficients, the Shuntov+25 ones (``None`` in
     ``spec``) or slope 0 and the explicit value. Walkers start at
@@ -1972,7 +1987,8 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
             continue
         amp, exp = f"{sample}_0", f"{sample}_1"
         exp_prior = EXPONENT_PRIOR if exponent_prior is None else exponent_prior
-        for name, prior in ((amp, PRIORS[sample]), (exp, exp_prior)):
+        amp_prior = (PRIORS if priors is None else priors)[sample]
+        for name, prior in ((amp, amp_prior), (exp, exp_prior)):
             if name == exp and sample in no_evolve:
                 params.append(Parameter(name, fixed=True, value=0.0))
                 roles[name] = (sample, "no_evolve")
@@ -2391,7 +2407,7 @@ def run_joint(args):
 
     params, roles = build_joint_parameters(
         spec, args.shuntov, zs, args.z_pivot, args.no_evolve,
-        exponent_prior=exponent_prior(args))
+        exponent_prior=exponent_prior(args), priors=param_priors(args))
     print("Exponent prior (each evolving parameter): "
           f"{exponent_prior(args)!r}")
     print("Free: " + ", ".join(params.names))
@@ -2654,6 +2670,12 @@ def parse_args():
                          "(default Uniform(-10, 10)). Part of the run "
                          "settings: runs made with the earlier default need "
                          "--exponent-prior -5 5 to resume")
+    ap.add_argument("--logMc-prior", dest="logMc_prior", type=float,
+                    nargs=2, default=None, metavar=("LO", "HI"),
+                    help="flat prior of log10(Mc/Msun) (of its value at z_p "
+                         "for --joint; default Uniform(8, 14)). Part of the "
+                         "run settings: runs made with the earlier default "
+                         "need --logMc-prior 10 14 to resume")
     ap.add_argument("--no-evolve", action="append", default=[],
                     metavar="NAME",
                     help="--joint: keep free parameter NAME constant in z "
@@ -2691,6 +2713,9 @@ def parse_args():
         if not args.exponent_prior[0] < 0.0 < args.exponent_prior[1]:
             ap.error("--exponent-prior LO HI needs LO < 0 < HI (an exponent "
                      "of 0, no evolution, must lie inside the prior)")
+    if args.logMc_prior is not None and not (
+            args.logMc_prior[0] < args.logMc_prior[1]):
+        ap.error("--logMc-prior LO HI needs LO < HI")
     if args.ns_slices is not None:
         if args.ns_slices < 1:
             ap.error("--ns-slices must be a positive integer")
@@ -2739,7 +2764,7 @@ def run_redshift(args):
           f"dMUV = {dataset.dMUV:g} mag")
     lit = literature_sets(args.lit, z, args.muv_max)
 
-    params = build_parameters(shuntov, spec)
+    params = build_parameters(shuntov, spec, priors=param_priors(args))
     record = params_record(params, spec, z, args.shuntov)
     settings = sampler_settings(args, {**run_settings(args, params, dataset),
                                        **literature_settings(lit)})
