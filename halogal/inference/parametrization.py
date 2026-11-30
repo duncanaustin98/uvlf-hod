@@ -35,6 +35,26 @@ Three modes:
     values), so some parameters can evolve as power laws while the rest track
     the published evolution or, with a zero slope, stay constant.
 
+    A parameter may instead be given by its values at two anchor redshifts
+    ``z_lo < z_hi`` (constructor arguments): ``<x>_zlo`` = A(z_lo) and
+    ``<x>_zhi`` = A(z_hi). It is the same power law, through those two points:
+    with ``t = ln((1+z)/(1+z_lo)) / ln((1+z_hi)/(1+z_lo))``,
+    ``A(z) = A_zlo * (A_zhi / A_zlo)**t``, whose exponent is
+    ``ln(A_zhi / A_zlo) / ln((1+z_hi)/(1+z_lo))`` (and, for masses,
+    ``log10 M(z) = logM_zlo + (logM_zhi - logM_zlo) * t``). As the law is
+    monotonic in z, A(z) lies between its two anchor values for every
+    ``z_lo <= z <= z_hi``: flat priors on the anchors that keep A physical
+    keep it physical over the whole range, not only at the fitted bins. Both
+    anchors must be positive (non-log parameters); otherwise A(z) is NaN and
+    :meth:`ModelParametrization.is_physical` rejects the point.
+
+    Or (non-log parameters only) by ``<x>_zlo`` = A(z_lo) and the ratio
+    ``<x>_ratio`` = A(z_hi) / A(z_lo): ``A(z) = A_zlo * ratio**t``, the same
+    law. A prior on the ratio then sets the direction of the evolution: a
+    ratio in (0, 1] makes A fall monotonically from z_lo to z_hi (exponent
+    ``ln(ratio) / ln((1+z_hi)/(1+z_lo)) <= 0``), and keeps A(z) within
+    (0, A_zlo] over the whole range.
+
 The ``log10`` -> linear mass conversion lives **only** here, at the boundary
 before the model is called.
 """
@@ -50,6 +70,8 @@ __all__ = [
     "fixed_z_param_names",
     "evolution_param_names",
     "powerlaw_param_names",
+    "anchored_param_names",
+    "ratio_param_names",
     "default_fixed_z_values",
     "default_evolution_values",
     "ModelParametrization",
@@ -73,6 +95,9 @@ HOD_PARAM_SPEC = [
     ("Msat", "logMsat", True, "d_Msat_dz", "C_Msat"),
     ("asat", "asat", False, "d_asat_dz", "C_asat"),
 ]
+
+# Sampling names of the parameters sampled in log10 (the masses).
+_LOG_SAMPLE_NAMES = {spec[1] for spec in HOD_PARAM_SPEC if spec[2]}
 
 # HOD parameter names understood by Observables / HODModel.update_parameters.
 MODEL_PARAM_NAMES = [spec[0] for spec in HOD_PARAM_SPEC]
@@ -101,8 +126,30 @@ def powerlaw_param_names():
     return names
 
 
+def anchored_param_names():
+    """Sampling-space names of the two-anchor form of ``powerlaw`` mode:
+    ``<x>_zlo`` and ``<x>_zhi`` (the values at ``z_lo`` and ``z_hi``) per HOD
+    parameter (16 names)."""
+    names = []
+    for _, sample_name, _, _, _ in HOD_PARAM_SPEC:
+        names.extend(_anchored_names(sample_name))
+    return names
+
+
+def ratio_param_names():
+    """Sampling-space names of the ratio form of ``powerlaw`` mode,
+    ``<x>_ratio`` = A(z_hi) / A(z_lo), per non-log HOD parameter (it goes
+    with ``<x>_zlo``, see :func:`anchored_param_names`)."""
+    return [f"{sample_name}_ratio"
+            for _, sample_name, is_log, _, _ in HOD_PARAM_SPEC if not is_log]
+
+
 def _powerlaw_names(sample_name):
     return f"{sample_name}_0", f"{sample_name}_1"
+
+
+def _anchored_names(sample_name):
+    return f"{sample_name}_zlo", f"{sample_name}_zhi"
 
 
 def default_fixed_z_values():
@@ -140,8 +187,9 @@ class ModelParametrization:
         redshift; ``"evolution"`` samples the linear evolution coefficients and
         evaluates per-bin parameters; ``"powerlaw"`` evolves each parameter
         with power-law coefficients ``<x>_0``, ``<x>_1`` as
-        ``A_0 * ((1 + z) / (1 + z_pivot))**A_1``, falling back to the linear
-        law for parameters without them.
+        ``A_0 * ((1 + z) / (1 + z_pivot))**A_1`` -- or through its values
+        ``<x>_zlo``, ``<x>_zhi`` at ``z_lo``, ``z_hi`` -- falling back to the
+        linear law for parameters without them.
     parameter_set : ParameterSet, optional
         If supplied, its parameter names are validated against the names
         recognised by ``mode`` (typos are rejected).
@@ -161,12 +209,16 @@ class ModelParametrization:
     z_pivot : float, optional
         Pivot redshift of ``"powerlaw"`` mode, where ``A = A_0``. Default 0,
         i.e. ``A_0 * (1 + z)**A_1``.
+    z_lo, z_hi : float, optional
+        Anchor redshifts of the two-anchor form of ``"powerlaw"`` mode
+        (``<x>_zlo`` = A(z_lo), ``<x>_zhi`` = A(z_hi)); required, with
+        ``z_lo < z_hi``, when any parameter uses that form.
     """
 
     _VALID_MODES = ("fixed_z", "evolution", "powerlaw")
 
     def __init__(self, mode, parameter_set=None, use_linear=True, defaults=None,
-                 z_pivot=0.0):
+                 z_pivot=0.0, z_lo=None, z_hi=None):
         if mode not in self._VALID_MODES:
             raise ValueError(
                 f"mode must be one of {self._VALID_MODES}, got {mode!r}"
@@ -174,6 +226,12 @@ class ModelParametrization:
         self.mode = mode
         self.use_linear = use_linear
         self.z_pivot = float(z_pivot)
+        if (z_lo is None) != (z_hi is None):
+            raise ValueError("give both z_lo and z_hi, or neither")
+        if z_lo is not None and not float(z_lo) < float(z_hi):
+            raise ValueError(f"need z_lo < z_hi, got {z_lo}, {z_hi}")
+        self.z_lo = None if z_lo is None else float(z_lo)
+        self.z_hi = None if z_hi is None else float(z_hi)
         self._evolution = RedshiftParametrization(use_linear=use_linear)
         if defaults is None:
             defaults = (
@@ -189,22 +247,46 @@ class ModelParametrization:
         if self.mode == "fixed_z":
             return fixed_z_param_names()
         if self.mode == "powerlaw":
-            return powerlaw_param_names() + evolution_param_names()
+            return (powerlaw_param_names() + anchored_param_names()
+                    + ratio_param_names() + evolution_param_names())
         return evolution_param_names()
 
-    def _uses_powerlaw(self, sample_name, available):
-        """Whether a parameter follows the power law (``powerlaw`` mode):
-        both of its coefficients are in ``available`` (names or a dict) or
-        ``defaults``. Exactly one is an error: the law would be undefined."""
-        has = [n in available or n in self.defaults
-               for n in _powerlaw_names(sample_name)]
-        if all(has):
-            return True
-        if any(has):
+    def _powerlaw_form(self, sample_name, available):
+        """How a parameter evolves in ``powerlaw`` mode: ``"pivot"``
+        (``<x>_0``, ``<x>_1``), ``"anchored"`` (``<x>_zlo``, ``<x>_zhi``),
+        ``"ratio"`` (``<x>_zlo``, ``<x>_ratio``) or ``None`` (the linear law),
+        from the names in ``available`` (names or a dict) or ``defaults``.
+        An incomplete or ambiguous set of names is an error."""
+        def has(name):
+            return name in available or name in self.defaults
+
+        amp, exp = _powerlaw_names(sample_name)
+        lo, hi = _anchored_names(sample_name)
+        ratio = f"{sample_name}_ratio"
+        if has(amp) != has(exp):
+            raise ValueError(f"Power-law evolution of '{sample_name}' needs "
+                             f"both {amp} and {exp}")
+        if has(hi) and has(ratio):
+            raise ValueError(f"'{sample_name}' has both {hi} and {ratio}; "
+                             "give one")
+        if has(lo) != (has(hi) or has(ratio)):
+            raise ValueError(f"Power-law evolution of '{sample_name}' needs "
+                             f"both {lo} and {hi} (or {lo} and {ratio})")
+        anchored = ("anchored" if has(hi) else "ratio" if has(ratio)
+                    else None)
+        if has(amp) and anchored:
             raise ValueError(
-                f"Power-law evolution of '{sample_name}' needs both "
-                f"{' and '.join(_powerlaw_names(sample_name))}")
-        return False
+                f"'{sample_name}' has both power-law forms ({amp}, {exp} and "
+                f"{lo}, {hi if anchored == 'anchored' else ratio}); give one")
+        if anchored == "ratio" and sample_name in _LOG_SAMPLE_NAMES:
+            raise ValueError(f"{ratio}: the ratio form is only for non-log "
+                             f"parameters; use {lo} and {hi}")
+        if anchored and self.z_lo is None:
+            raise ValueError(
+                f"'{sample_name}' is given at anchor redshifts ({lo}, "
+                f"{hi if anchored == 'anchored' else ratio}): pass z_lo "
+                "and z_hi")
+        return "pivot" if has(amp) else anchored
 
     def validate(self, parameter_set):
         """Reject unknown parameter names and unresolvable required names.
@@ -226,7 +308,7 @@ class ModelParametrization:
         if self.mode == "powerlaw":
             needed = []
             for _, sample_name, _, slope_name, offset_name in HOD_PARAM_SPEC:
-                if not self._uses_powerlaw(sample_name, provided):
+                if self._powerlaw_form(sample_name, provided) is None:
                     needed += [slope_name, offset_name]
         else:
             needed = recognised
@@ -265,10 +347,29 @@ class ModelParametrization:
         for model_name, sample_name, is_log, slope_name, offset_name in (
             HOD_PARAM_SPEC
         ):
+            form = (self._powerlaw_form(sample_name, named_params)
+                    if self.mode == "powerlaw" else None)
             if self.mode == "fixed_z":
                 val = lookup(sample_name)
-            elif (self.mode == "powerlaw"
-                  and self._uses_powerlaw(sample_name, named_params)):
+            elif form in ("anchored", "ratio"):
+                lo_name, hi_name = _anchored_names(sample_name)
+                lo = lookup(lo_name)
+                t = (math.log((1.0 + z) / (1.0 + self.z_lo))
+                     / math.log((1.0 + self.z_hi) / (1.0 + self.z_lo)))
+                if is_log:   # log10 M linear in t (anchored form only)
+                    hi = lookup(hi_name)
+                    val = lo + (hi - lo) * t
+                else:
+                    r = (lookup(f"{sample_name}_ratio") if form == "ratio"
+                         else lookup(hi_name) / lo if lo > 0 else math.nan)
+                    if lo > 0 and r > 0:
+                        try:
+                            val = lo * r ** t
+                        except OverflowError:  # absurd anchors; rejected
+                            val = math.inf
+                    else:   # no power law through a non-positive anchor
+                        val = math.nan
+            elif form == "pivot":
                 amp_name, exp_name = _powerlaw_names(sample_name)
                 amp, exponent = lookup(amp_name), lookup(exp_name)
                 ratio = (1.0 + z) / (1.0 + self.z_pivot)
@@ -323,6 +424,8 @@ class ModelParametrization:
 
     def __repr__(self):
         if self.mode == "powerlaw":
+            anchors = ("" if self.z_lo is None
+                       else f", z_lo={self.z_lo:g}, z_hi={self.z_hi:g}")
             return (f"ModelParametrization(mode='powerlaw', "
-                    f"z_pivot={self.z_pivot:g})")
+                    f"z_pivot={self.z_pivot:g}{anchors})")
         return f"ModelParametrization(mode='{self.mode}')"

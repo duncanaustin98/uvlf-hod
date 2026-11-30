@@ -55,6 +55,8 @@ from .parametrization import (
     fixed_z_param_names,
     evolution_param_names,
     powerlaw_param_names,
+    anchored_param_names,
+    ratio_param_names,
 )
 from .data import Dataset
 from .likelihood import GaussianLikelihood
@@ -74,6 +76,8 @@ __all__ = [
     "fixed_z_param_names",
     "evolution_param_names",
     "powerlaw_param_names",
+    "anchored_param_names",
+    "ratio_param_names",
     "Dataset",
     "GaussianLikelihood",
     "EmceeSampler",

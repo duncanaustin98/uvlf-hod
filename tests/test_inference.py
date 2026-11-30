@@ -193,6 +193,96 @@ class TestParametrization:
             ModelParametrization(
                 "powerlaw", ParameterSet([Parameter("eps0_0", Uniform(0, 1))]))
 
+    def test_anchored_powerlaw_hits_anchors_and_stays_between(self):
+        # A(z) = A_zlo (A_zhi / A_zlo)^t, t = ln((1+z)/(1+z_lo)) /
+        # ln((1+z_hi)/(1+z_lo)): exact at the anchors, monotonic between.
+        ps = ParameterSet([
+            Parameter("b_zlo", Uniform(0, 1.14)),
+            Parameter("b_zhi", Uniform(0, 1.14)),
+            Parameter("logMc_zlo", Uniform(8, 14)),
+            Parameter("logMc_zhi", Uniform(8, 14))])
+        mp = ModelParametrization("powerlaw", ps, z_lo=7.0, z_hi=12.5)
+        named = ps.to_dict([0.55, 0.22, 11.8, 12.3])
+        lo, hi = (mp.params_for_redshift(named, z) for z in (7.0, 12.5))
+        assert lo["b"] == pytest.approx(0.55)
+        assert hi["b"] == pytest.approx(0.22)
+        assert np.log10(lo["Mc"]) == pytest.approx(11.8)
+        assert np.log10(hi["Mc"]) == pytest.approx(12.3)
+        bs = [mp.params_for_redshift(named, z)["b"]
+              for z in np.linspace(7.0, 12.5, 23)]
+        assert np.all(np.diff(bs) < 0)
+        assert min(bs) >= 0.22 - 1e-12 and max(bs) <= 0.55 + 1e-12
+        # the same law as the pivot form, with the derived exponent
+        exponent = np.log(0.22 / 0.55) / np.log(13.5 / 8.0)
+        assert mp.params_for_redshift(named, 9.0)["b"] == pytest.approx(
+            0.55 * (10.0 / 8.0) ** exponent)
+
+    def test_anchored_powerlaw_nonpositive_anchor_rejected(self):
+        ps = ParameterSet([Parameter("a_zlo", Uniform(0, 1.5)),
+                           Parameter("a_zhi", Uniform(0, 1.5))])
+        mp = ModelParametrization("powerlaw", ps, z_lo=7.0, z_hi=12.5)
+        out = mp.params_for_redshift(ps.to_dict([0.0, 0.7]), 9.0)
+        assert not mp.is_physical(out)
+
+    def test_anchored_powerlaw_validation(self):
+        anchors = [Parameter("a_zlo", Uniform(0, 1.5)),
+                   Parameter("a_zhi", Uniform(0, 1.5))]
+        with pytest.raises(ValueError, match="z_lo"):   # anchors not given
+            ModelParametrization("powerlaw", ParameterSet(anchors))
+        with pytest.raises(ValueError, match="needs both"):
+            ModelParametrization(
+                "powerlaw", ParameterSet(anchors[:1]), z_lo=7.0, z_hi=12.5)
+        with pytest.raises(ValueError, match="both power-law forms"):
+            ModelParametrization(
+                "powerlaw",
+                ParameterSet(anchors + [Parameter("a_0", Uniform(0, 1.5)),
+                                        Parameter("a_1", Uniform(-5, 5))]),
+                z_lo=7.0, z_hi=12.5)
+        with pytest.raises(ValueError, match="z_lo < z_hi"):
+            ModelParametrization("powerlaw", z_lo=12.5, z_hi=7.0)
+
+    def test_ratio_powerlaw_falls_from_zlo(self):
+        # A(z) = A_zlo * ratio^t: A(z_hi) = ratio * A_zlo, and a ratio in
+        # (0, 1] makes A fall monotonically, staying within (0, A_zlo].
+        ps = ParameterSet([Parameter("b_zlo", Uniform(0, 1.14)),
+                           Parameter("b_ratio", Uniform(0, 1))])
+        mp = ModelParametrization("powerlaw", ps, z_lo=7.0, z_hi=12.5)
+        named = ps.to_dict([0.55, 0.4])
+        assert mp.params_for_redshift(named, 7.0)["b"] == pytest.approx(0.55)
+        assert mp.params_for_redshift(named, 12.5)["b"] == pytest.approx(0.22)
+        bs = [mp.params_for_redshift(named, z)["b"]
+              for z in np.linspace(7.0, 12.5, 23)]
+        assert np.all(np.diff(bs) < 0)
+        # identical to the anchored form through the same two values
+        anch = ModelParametrization(
+            "powerlaw", ParameterSet([Parameter("b_zlo", Uniform(0, 1.14)),
+                                      Parameter("b_zhi", Uniform(0, 1.14))]),
+            z_lo=7.0, z_hi=12.5)
+        assert mp.params_for_redshift(named, 9.3)["b"] == pytest.approx(
+            anch.params_for_redshift({"b_zlo": 0.55, "b_zhi": 0.22}, 9.3)["b"])
+        # a zero ratio has no power law through it: rejected
+        out = mp.params_for_redshift(ps.to_dict([0.55, 0.0]), 9.0)
+        assert not mp.is_physical(out)
+
+    def test_ratio_powerlaw_validation(self):
+        lo = Parameter("b_zlo", Uniform(0, 1.14))
+        ratio = Parameter("b_ratio", Uniform(0, 1))
+        with pytest.raises(ValueError, match="needs both"):   # no b_zlo
+            ModelParametrization("powerlaw", ParameterSet([ratio]),
+                                 z_lo=7.0, z_hi=12.5)
+        with pytest.raises(ValueError, match="give one"):
+            ModelParametrization(
+                "powerlaw",
+                ParameterSet([lo, ratio,
+                              Parameter("b_zhi", Uniform(0, 1.14))]),
+                z_lo=7.0, z_hi=12.5)
+        with pytest.raises(ValueError, match="Unrecognised"):   # masses
+            ModelParametrization(
+                "powerlaw",
+                ParameterSet([Parameter("logMc_zlo", Uniform(8, 14)),
+                              Parameter("logMc_ratio", Uniform(0, 1))]),
+                z_lo=7.0, z_hi=12.5)
+
     def test_unknown_name_rejected(self):
         with pytest.raises(ValueError):
             ModelParametrization(

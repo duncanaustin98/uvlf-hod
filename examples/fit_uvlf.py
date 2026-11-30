@@ -94,7 +94,24 @@ A (PRIORS), and ``<x>_1`` = the exponent, with EXPONENT_PRIOR (flat in
 [-10, 10]; ``--exponent-prior LO HI`` for another range, e.g. ``-5 5`` to
 resume or rebuild runs made before the default was widened, as the prior is
 part of the run settings). ``--no-evolve NAME`` keeps a free parameter constant in z (its
-exponent fixed at 0). Fixed parameters follow the Shuntov+25 linear evolution
+exponent fixed at 0).
+The SFE slopes ``a`` and ``b``, when free, are by default (``--slope-evolution
+ratio``) given instead through their values at the lowest and highest fitted
+redshift, z_lo and z_hi: the same power law, through those two points,
+    A(z) = A(z_lo) * [A(z_hi) / A(z_lo)]**t,
+    t = ln((1+z)/(1+z_lo)) / ln((1+z_hi)/(1+z_lo)),
+i.e. exponent ln(A(z_hi)/A(z_lo)) / ln((1+z_hi)/(1+z_lo)).
+    a: ``a_zlo`` and ``a_zhi``, each with the single-z prior of a.
+    b: ``b_zlo``, with the single-z prior of b, and the ratio
+       ``b_ratio`` = b(z_hi) / b(z_lo) ~ Uniform(0, 1) (RATIO_PRIOR), so the
+       high-mass suppression (feedback) can only weaken with z.
+Being monotonic, the law keeps each slope inside its physical prior
+(0.01 <= a <= 1.5, 0.01 <= b < 1.14, see PRIORS) at every z between z_lo and z_hi,
+not only at the fitted bins. These runs go in ``..._anchored=a_ratio=b``
+folders (the names that are free). ``--slope-evolution anchored`` gives b
+the form of a (``b_zlo``, ``b_zhi``: no direction imposed), and
+``--slope-evolution pivot`` both slopes the (A(z_p), exponent) form of the
+other parameters, as in runs before 2026-11-30. Fixed parameters follow the Shuntov+25 linear evolution
 (``--shuntov evo``), or are constant in z (a ``--shuntov`` bin, or
 ``--fix NAME=VALUE``). Outputs go to ``<data>_UVLF/joint_powerlaw/
 fixed=..._shuntov25_<shuntov>_dust=<dust>[_const=<no-evolve names>]/z=7+8+...[_n]/``:
@@ -244,11 +261,32 @@ from austin26_data import (  # noqa: E402
 # logMc was Uniform(10, 14) until 2026-11-29, when the posteriors piled up
 # against its lower edge; runs made with it record that prior in their
 # settings, so resume or rebuild them with --logMc-prior 10 14.
+#
+# SFE slopes, eps ~ Mh^a below Mc and ~ Mh^-b above (physical bounds; both
+# were Uniform(0, 2) until 2026-11-30, and runs made with that prior record
+# it in their settings, so they are not resumed by the current defaults):
+#   a > 0      eps peaks at Mc (otherwise Mc is meaningless and degenerate
+#              with eps0): dwarfs are less efficient than L* galaxies.
+#              (energy-driven SN winds give a = 2/3, momentum-driven 1/3.)
+#   a <= 1.5   no steeper than low-z abundance matching of dwarfs.
+#   b > 0      eps turns over above Mc.
+#   b < 1.14   SFR = f_b eps dMh/dt ~ Mh^(1.14 - b) (dMh/dt ~ Mh^1.14 in
+#              HODModel.halo_accretion_rate) still rises with Mh: no
+#              quenched centrals.
+# Both lower limits are 0.01 rather than 0 (SLOPE_MIN): a slope of exactly
+# 0 gives no power law in z through it (joint fits), and a turnover that
+# flat is indistinguishable from none.
+# In joint fits the slopes are given through their values at the lowest
+# and highest fitted redshift (a at both, each with this prior; b at the
+# lowest, with this prior, and the ratio b(z_hi)/b(z_lo) in (0, 1]), so
+# they stay inside these priors at every z in between.
+SLOPE_MIN = 0.01
+SLOPE_B_MAX = 1.14
 PRIORS = {
     "eps0": Uniform(1e-6, 100.0),
     "logMc": Uniform(8.0, 14.0),
-    "a": Uniform(0.0, 2.0),
-    "b": Uniform(0.0, 2.0),
+    "a": Uniform(SLOPE_MIN, 1.5),
+    "b": Uniform(SLOPE_MIN, SLOPE_B_MAX),
     "sigma_UV": Uniform(1e-3, 10.0),
     "logMcut": Uniform(7.0, 17.0),
     "logMsat": Uniform(10.0, 16.0),
@@ -417,7 +455,7 @@ def write_params(path, record, nwalkers=None):
     with h5py.File(path, "a") as f:
         f.attrs["z"] = record["z"]
         f.attrs["masses"] = record["masses"]
-        for key in ("model", "z_pivot"):   # joint power-law fits
+        for key in ("model", "z_pivot", "z_lo", "z_hi"):   # joint fits
             if key in record:
                 f.attrs[key] = record[key]
         if nwalkers is not None:
@@ -579,6 +617,15 @@ for _n, _sym in _PL_SYMBOLS.items():
     LABELS[f"{_n}_0"] = (rf"$\log_{{10}}({_sym}/M_\odot)\,|_{{z_p}}$"
                          if _n.startswith("log") else rf"${_sym}\,|_{{z_p}}$")
     LABELS[f"{_n}_1"] = rf"${_sym}$ exponent"
+    # two-anchor form (--slope-evolution anchored): values at the lowest
+    # and highest fitted redshift
+    for _end in ("lo", "hi"):
+        LABELS[f"{_n}_z{_end}"] = (
+            rf"$\log_{{10}}({_sym}/M_\odot)\,|_{{z_{{\rm {_end}}}}}$"
+            if _n.startswith("log") else rf"${_sym}\,|_{{z_{{\rm {_end}}}}}$")
+    if not _n.startswith("log"):   # ratio form: A(z_hi) / A(z_lo)
+        LABELS[f"{_n}_ratio"] = (rf"${_sym}\,|_{{z_{{\rm hi}}}}"
+                                 rf"/{_sym}\,|_{{z_{{\rm lo}}}}$")
 
 
 # Shuntov et al. 2025 (A&A 699, A231), Table 2 (Appendix B): posterior
@@ -1902,7 +1949,29 @@ def choose_run_dir(fixed_dir, base, settings, data, sampler="emcee"):
 # Fixed parameters follow the Shuntov+25 linear evolution (--shuntov evo), or
 # are constant in z (a --shuntov bin, or --fix NAME=VALUE). --no-evolve NAME
 # keeps a free parameter constant in z (exponent fixed at 0).
+#
+# The SFE slopes are by default (--slope-evolution ratio) given instead
+# through their values at the lowest and highest fitted redshift, z_lo and
+# z_hi: the same power law, through those two points, with exponent
+# ln(A(z_hi) / A(z_lo)) / ln((1+z_hi)/(1+z_lo)).
+#   ANCHORED_SLOPES (a): ``a_zlo``, ``a_zhi``, each with the single-z prior
+#       (PRIORS). The implied prior on the exponent peaks at 0.
+#   RATIO_SLOPES (b): ``b_zlo``, with the single-z prior, and the ratio
+#       ``b_ratio`` = b(z_hi) / b(z_lo), with RATIO_PRIOR = Uniform(0, 1):
+#       b can only fall with z (exponent <= 0), i.e. the high-mass
+#       suppression of the SFE (feedback) weakens towards high z. As
+#       b_ratio and b_zlo are independent and flat, the implied prior on
+#       (b_zlo, b_zhi) has density ~ 1 / b_zlo over b_zhi <= b_zlo.
+# As the law is monotonic, A(z) lies inside its prior at every
+# z_lo <= z <= z_hi, not only at the fitted bins.
+# ``--slope-evolution anchored`` treats b like a (b_zlo, b_zhi; no
+# direction imposed); ``--slope-evolution pivot`` restores the (A_0, A_1)
+# form for both.
 EXPONENT_PRIOR = Uniform(-10.0, 10.0)
+RATIO_PRIOR = Uniform(0.0, 1.0)
+ANCHORED_SLOPES = ("a", "b")   # b only with --slope-evolution anchored
+RATIO_SLOPES = ("b",)
+SLOPE_EVOLUTION_CHOICES = ("ratio", "anchored", "pivot")
 JOINT_DIR = "joint_powerlaw"   # subfolder of output_root() for joint fits
 JOINT_PLOT_KINDS = ("uvlf_residuals", "sfe_mhalo", "muv_mhalo", "galaxy_bias")
 
@@ -1934,8 +2003,11 @@ def shuntov_powerlaw(source, zs, z_pivot):
     """Power-law approximation of Shuntov+25 over the fitted redshifts:
     ``{<x>_0, <x>_1}`` per parameter. ``<x>_0`` is their value at the pivot;
     ``<x>_1`` the least-squares slope of log A (log M for masses) against
-    log10((1+z)/(1+z_p)) through the pivot (0 if A <= 0 somewhere). Used as
-    the corner-plot reference and the 'fiducial' walker start."""
+    log10((1+z)/(1+z_p)) through the pivot (0 if A <= 0 somewhere). Also
+    ``{<x>_zlo, <x>_zhi}``, their values at the lowest and highest of
+    ``zs`` (the two-anchor form), and ``<x>_ratio`` = ``<x>_zhi / <x>_zlo``
+    (NaN for masses). Used as the corner-plot reference and the
+    'fiducial' walker start."""
     x = np.log10((1 + np.asarray(zs, float)) / (1 + z_pivot))
     at_pivot = shuntov25_values(z_pivot, source)
     out = {}
@@ -1951,16 +2023,27 @@ def shuntov_powerlaw(source, zs, z_pivot):
         out[f"{sample}_0"] = amp
         out[f"{sample}_1"] = (float(np.sum(x * y) / np.sum(x * x))
                               if np.any(x != 0) else 0.0)
+        out[f"{sample}_zlo"] = float(vals[np.argmin(zs)])
+        out[f"{sample}_zhi"] = float(vals[np.argmax(zs)])
+        out[f"{sample}_ratio"] = (
+            out[f"{sample}_zhi"] / out[f"{sample}_zlo"]
+            if not is_log and out[f"{sample}_zlo"] > 0 else np.nan)
     return out
 
 
 def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
-                           exponent_prior=None, priors=None):
+                           exponent_prior=None, priors=None,
+                           slope_evolution="ratio"):
     """ParameterSet of a joint power-law fit, and the role of each name.
 
     Free parameters (not in ``spec``): ``<x>_0`` with prior ``priors[x]``
     (default :data:`PRIORS`) and
-    ``<x>_1`` with EXPONENT_PRIOR (fixed at 0 if in ``no_evolve``). Fixed
+    ``<x>_1`` with EXPONENT_PRIOR (fixed at 0 if in ``no_evolve``). Free
+    SFE slopes that evolve are instead given through their values at
+    min(zs) and max(zs) (see :func:`slope_form`): ``<x>_zlo`` and
+    ``<x>_zhi``, both with prior ``priors[x]`` (anchored), or ``<x>_zlo``,
+    with prior ``priors[x]``, and ``<x>_ratio`` = A(max zs) / A(min zs),
+    with RATIO_PRIOR (ratio). Fixed
     ones: their linear-law coefficients, the Shuntov+25 ones (``None`` in
     ``spec``) or slope 0 and the explicit value. Walkers start at
     :func:`shuntov_powerlaw` where inside the prior.
@@ -1985,9 +2068,18 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
                 params.append(Parameter(name, fixed=True, value=v))
                 roles[name] = (sample, method)
             continue
+        amp_prior = (PRIORS if priors is None else priors)[sample]
+        form = slope_form(sample, slope_evolution, no_evolve)
+        if form is not None:
+            second = (f"{sample}_zhi", amp_prior) if form == "anchored" \
+                else (f"{sample}_ratio", RATIO_PRIOR)
+            for name, prior in ((f"{sample}_zlo", amp_prior), second):
+                ok = np.isfinite(prior.logpdf(start[name]))
+                params.append(Parameter(name, prior,
+                                        value=start[name] if ok else None))
+            continue
         amp, exp = f"{sample}_0", f"{sample}_1"
         exp_prior = EXPONENT_PRIOR if exponent_prior is None else exponent_prior
-        amp_prior = (PRIORS if priors is None else priors)[sample]
         for name, prior in ((amp, amp_prior), (exp, exp_prior)):
             if name == exp and sample in no_evolve:
                 params.append(Parameter(name, fixed=True, value=0.0))
@@ -1999,6 +2091,38 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
     if not params or all(p.fixed for p in params):
         raise SystemExit("Every parameter is fixed: nothing to fit.")
     return ParameterSet(params), roles
+
+
+def slope_form(sample, slope_evolution, no_evolve=()):
+    """How free parameter ``sample`` of a joint fit evolves, if through its
+    values at the lowest and highest fitted redshift: ``"anchored"``
+    (``<x>_zlo``, ``<x>_zhi``), ``"ratio"`` (``<x>_zlo``, ``<x>_ratio``) or
+    ``None`` (``<x>_0``, ``<x>_1``) -- see ``--slope-evolution``."""
+    if slope_evolution == "pivot" or sample in no_evolve:
+        return None
+    if slope_evolution == "ratio" and sample in RATIO_SLOPES:
+        return "ratio"
+    return "anchored" if sample in ANCHORED_SLOPES else None
+
+
+def anchored_names(params):
+    """HOD sampling names given by their values at both anchor redshifts
+    (``<x>_zlo``, ``<x>_zhi``) in ``params``."""
+    return [n[:-len("_zhi")] for n in params.names if n.endswith("_zhi")]
+
+
+def ratio_names(params):
+    """HOD sampling names given by their value at the lowest anchor and a
+    ratio (``<x>_zlo``, ``<x>_ratio``) in ``params``."""
+    return [n[:-len("_ratio")] for n in params.names if n.endswith("_ratio")]
+
+
+def anchor_label(params):
+    """Folder-label suffix of the anchored and ratio slopes in ``params``,
+    e.g. ``_anchored=a_ratio=b`` (empty if none)."""
+    return "".join(f"_{kind}={'+'.join(names)}" for kind, names in (
+        ("anchored", anchored_names(params)), ("ratio", ratio_names(params)))
+        if names)
 
 
 def joint_params_record(params, roles, zs, z_pivot, source):
@@ -2019,6 +2143,8 @@ def joint_params_record(params, roles, zs, z_pivot, source):
         "z": [float(z) for z in zs],
         "model": "powerlaw",
         "z_pivot": float(z_pivot),
+        **({"z_lo": float(min(zs)), "z_hi": float(max(zs))}
+           if anchored_names(params) or ratio_names(params) else {}),
         "masses": "log10(M / Msun)",
         "fixed": {p.name: {"value": float(p.value),
                            "method": roles[p.name][1],
@@ -2079,8 +2205,8 @@ def plot_params_vs_z(result, like, zs, source, ref, path, n_draws=200,
     model_of = {sample: (model, is_log)
                 for model, sample, is_log, _, _ in HOD_PARAM_SPEC}
     shown = [sample for _, sample, *_ in HOD_PARAM_SPEC
-             if f"{sample}_0" in result.parameter_set.names
-             or f"{sample}_1" in result.parameter_set.names]
+             if any(f"{sample}{s}" in result.parameter_set.names
+                    for s in ("_0", "_1", "_zlo"))]
     z_grid = np.linspace(min(zs) - 0.5, max(zs) + 0.5, 56)
 
     def curves(named):
@@ -2111,10 +2237,25 @@ def plot_params_vs_z(result, like, zs, source, ref, path, n_draws=200,
                 label=ref)
         for z in zs:
             ax.axvline(z, color="0.85", lw=0.8, zorder=0)
-        ax.axvline(par.z_pivot, color="0.4", ls=":", lw=1,
-                   label=f"pivot $z_p={par.z_pivot:g}$")
         exp = f"{sample}_1"
-        if exp in result.names:
+        anchored = f"{sample}_zlo" in result.names
+        if not anchored:
+            ax.axvline(par.z_pivot, color="0.4", ls=":", lw=1,
+                       label=f"pivot $z_p={par.z_pivot:g}$")
+        if anchored:   # exponent derived from the two anchor values
+            lo = result.samples[:, result.names.index(f"{sample}_zlo")]
+            ratio = (result.samples[:, result.names.index(f"{sample}_ratio")]
+                     if f"{sample}_ratio" in result.names else
+                     result.samples[:, result.names.index(f"{sample}_zhi")]
+                     / lo)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                expo = (np.log(ratio)
+                        / np.log((1 + par.z_hi) / (1 + par.z_lo)))
+            q16, q50, q84 = np.nanpercentile(expo, [16, 50, 84])
+            txt = (rf"exponent $= {q50:.2f}^{{+{q84 - q50:.2f}}}"
+                   rf"_{{-{q50 - q16:.2f}}}$" "\n(from its values at "
+                   rf"$z = {par.z_lo:g}, {par.z_hi:g}$)")
+        elif exp in result.names:
             j = result.names.index(exp)
             q16, q50, q84 = np.percentile(result.samples[:, j], [16, 50, 84])
             txt = (rf"exponent $= {q50:.2f}^{{+{q84 - q50:.2f}}}"
@@ -2326,7 +2467,14 @@ def make_joint_plots(result, burnin, chain_source, ctx):
                 + ", ".join(f"{z:g}" for z in zs) + "$"
                 + literature_line([x for z in zs for x in ctx["lit"][z]])
                 + "\n" + rf"power law in $(1+z)/(1+z_p)$, $z_p = {a.z_pivot:g}$"
-                f"\nred: {ref} (power-law\napproximation over these z)"),
+                + "".join(
+                    f"\n{n}: values at $z = {min(zs):g}, {max(zs):g}$"
+                    for n in anchored_names(result.parameter_set))
+                + "".join(
+                    f"\n{n}: value at $z = {min(zs):g}$, ratio "
+                    rf"$z = {max(zs):g}$ / ${min(zs):g}$ in (0, 1]"
+                    for n in ratio_names(result.parameter_set))
+                + f"\nred: {ref} (power-law\napproximation over these z)"),
         fixed_txt="\n".join(joint_fixed_lines(spec, source, ref,
                                               a.no_evolve)))
     gof = goodness_of_fit(like.chi2(result.median_params()), like.ndata,
@@ -2407,9 +2555,19 @@ def run_joint(args):
 
     params, roles = build_joint_parameters(
         spec, args.shuntov, zs, args.z_pivot, args.no_evolve,
-        exponent_prior=exponent_prior(args), priors=param_priors(args))
-    print("Exponent prior (each evolving parameter): "
-          f"{exponent_prior(args)!r}")
+        exponent_prior=exponent_prior(args), priors=param_priors(args),
+        slope_evolution=args.slope_evolution)
+    anchored, ratios = anchored_names(params), ratio_names(params)
+    print("Exponent prior (each evolving parameter"
+          + (f" but {', '.join(anchored + ratios)}" if anchored + ratios
+             else "") + "): " f"{exponent_prior(args)!r}")
+    for n in anchored:
+        print(f"{n}: power law through its values at z = {min(zs):g} and "
+              f"{max(zs):g}, each with the single-z prior of {n}")
+    for n in ratios:
+        print(f"{n}: power law through {n}(z = {min(zs):g}), with the "
+              f"single-z prior of {n}, and {n}(z = {max(zs):g}) = {n}_ratio "
+              f"x {n}(z = {min(zs):g}), {n}_ratio ~ {RATIO_PRIOR!r}")
     print("Free: " + ", ".join(params.names))
     record = joint_params_record(params, roles, zs, args.z_pivot,
                                  args.shuntov)
@@ -2425,7 +2583,8 @@ def run_joint(args):
                              else float(args.muv_max)))
     if args.outdir is None:
         label = fixed_label(spec, args.shuntov, args.dust) + (
-            f"_const={'+'.join(args.no_evolve)}" if args.no_evolve else "")
+            f"_const={'+'.join(args.no_evolve)}" if args.no_evolve else "") + (
+            anchor_label(params))
         root = sampler_root(output_root(list(dict.fromkeys(
             d["name"] for _, d in lit_all))), args)
         fixed_dir = root / JOINT_DIR / label
@@ -2449,7 +2608,8 @@ def run_joint(args):
 
     like = GaussianLikelihood(
         datasets + [ds for ds, _ in lit_all],
-        ModelParametrization("powerlaw", params, z_pivot=args.z_pivot),
+        ModelParametrization("powerlaw", params, z_pivot=args.z_pivot,
+                             z_lo=min(zs), z_hi=max(zs)),
         hmf_points=args.hmf_points,
         model_kwargs=model_kwargs(args))
     ctx = dict(args=args, like=like, zs=zs, ref=ref, spec=spec,
@@ -2670,6 +2830,17 @@ def parse_args():
                          "(default Uniform(-10, 10)). Part of the run "
                          "settings: runs made with the earlier default need "
                          "--exponent-prior -5 5 to resume")
+    ap.add_argument("--slope-evolution", choices=SLOPE_EVOLUTION_CHOICES,
+                    default=None,
+                    help="--joint: how the free SFE slopes a, b evolve "
+                         "(power laws through their values at the lowest and "
+                         "highest fitted z, so they stay physical at every z "
+                         "between). 'ratio' (default): a at both z, b at the "
+                         "lowest and b(z_hi)/b(z_lo) ~ Uniform(0, 1), so b "
+                         "can only fall with z; 'anchored': a and b each at "
+                         "both z, no direction imposed; 'pivot': A(z_p) and "
+                         "an exponent, like the other parameters (the form "
+                         "of runs before 2026-11-30)")
     ap.add_argument("--logMc-prior", dest="logMc_prior", type=float,
                     nargs=2, default=None, metavar=("LO", "HI"),
                     help="flat prior of log10(Mc/Msun) (of its value at z_p "
@@ -2707,6 +2878,10 @@ def parse_args():
         args.joint, args.no_evolve = False, []
     if args.no_evolve and not args.joint:
         ap.error("--no-evolve only applies to --joint fits")
+    if args.slope_evolution is not None and not args.joint:
+        ap.error("--slope-evolution only applies to --joint fits")
+    if args.slope_evolution is None:
+        args.slope_evolution = "ratio"
     if args.exponent_prior is not None:
         if not args.joint:
             ap.error("--exponent-prior only applies to --joint fits")
