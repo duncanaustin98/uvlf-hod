@@ -150,7 +150,14 @@ not only at the fitted bins. These runs go in ``..._anchored=a_ratio=b``
 folders (the names that are free). ``--slope-evolution anchored`` gives b
 the form of a (``b_zlo``, ``b_zhi``: no direction imposed), and
 ``--slope-evolution pivot`` both slopes the (A(z_p), exponent) form of the
-other parameters, as in runs before 2026-11-30. Fixed parameters follow the Shuntov+25 linear evolution
+other parameters, as in runs before 2026-11-30.
+The characteristic mass, when free (``--free logMc``), is by default
+(``--Mc-evolution anchored``) given the same way, through ``logMc_zlo`` and
+``logMc_zhi`` = log10 Mc at z_lo and z_hi, each with the single-z prior of
+logMc: Mc(z) = Mc(z_lo) [Mc(z_hi) / Mc(z_lo)]**t, i.e. log10 Mc linear in
+t, and inside its prior at every z between (folders ``..._anchored=logMc+a
+...``). ``--Mc-evolution pivot`` gives the (logMc at z_p, exponent) form of
+runs before 2026-12-02. Fixed parameters follow the Shuntov+25 linear evolution
 (``--shuntov evo``), or are constant in z (a ``--shuntov`` bin, or
 ``--fix NAME=VALUE``). Outputs go to ``<data>_UVLF/joint_powerlaw/
 fixed=..._shuntov25_<shuntov>_dust=<dust>[_const=<no-evolve names>]/z=7+8+...[_n]/``:
@@ -2115,6 +2122,16 @@ RATIO_PRIOR = Uniform(0.0, 1.0)
 ANCHORED_SLOPES = ("a", "b")   # b only with --slope-evolution anchored
 RATIO_SLOPES = ("b",)
 SLOPE_EVOLUTION_CHOICES = ("ratio", "anchored", "pivot")
+# The characteristic mass, when free, is by default (--Mc-evolution
+# anchored) also given through its values at the lowest and highest fitted
+# redshift, ``logMc_zlo`` and ``logMc_zhi``, each with the single-z prior of
+# logMc: the same power law as a, M_c(z) = M_c(z_lo) [M_c(z_hi) /
+# M_c(z_lo)]^t, i.e. log10 M_c linear in t = ln((1+z)/(1+z_lo)) /
+# ln((1+z_hi)/(1+z_lo)), so it stays inside its prior at every z between.
+# ``--Mc-evolution pivot`` restores ``logMc_0`` (at z_p) and the exponent
+# ``logMc_1``, the form of runs before 2026-12-02.
+ANCHORED_MASSES = ("logMc",)
+MC_EVOLUTION_CHOICES = ("anchored", "pivot")
 JOINT_DIR = "joint_powerlaw"   # subfolder of output_root() for joint fits
 JOINT_PLOT_KINDS = ("uvlf_residuals", "sfe_mhalo", "muv_mhalo", "galaxy_bias")
 
@@ -2176,7 +2193,7 @@ def shuntov_powerlaw(source, zs, z_pivot):
 
 def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
                            exponent_prior=None, priors=None,
-                           slope_evolution="ratio"):
+                           slope_evolution="ratio", mc_evolution="anchored"):
     """ParameterSet of a joint power-law fit, and the role of each name.
 
     Free parameters (not in ``spec``): ``<x>_0`` with prior ``priors[x]``
@@ -2220,7 +2237,7 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
                 roles[name] = (sample, method)
             continue
         amp_prior = (PRIORS if priors is None else priors)[sample]
-        form = slope_form(sample, slope_evolution, no_evolve)
+        form = slope_form(sample, slope_evolution, no_evolve, mc_evolution)
         if form is not None:
             second = (f"{sample}_zhi", amp_prior) if form == "anchored" \
                 else (f"{sample}_ratio", RATIO_PRIOR)
@@ -2258,12 +2275,18 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
     return ParameterSet(params), roles
 
 
-def slope_form(sample, slope_evolution, no_evolve=()):
+def slope_form(sample, slope_evolution, no_evolve=(),
+               mc_evolution="anchored"):
     """How free parameter ``sample`` of a joint fit evolves, if through its
     values at the lowest and highest fitted redshift: ``"anchored"``
     (``<x>_zlo``, ``<x>_zhi``), ``"ratio"`` (``<x>_zlo``, ``<x>_ratio``) or
-    ``None`` (``<x>_0``, ``<x>_1``) -- see ``--slope-evolution``."""
-    if slope_evolution == "pivot" or sample in no_evolve:
+    ``None`` (``<x>_0``, ``<x>_1``) -- see ``--slope-evolution`` and, for
+    logMc, ``--Mc-evolution``."""
+    if sample in no_evolve:
+        return None
+    if sample in ANCHORED_MASSES:
+        return "anchored" if mc_evolution == "anchored" else None
+    if slope_evolution == "pivot":
         return None
     if slope_evolution == "ratio" and sample in RATIO_SLOPES:
         return "ratio"
@@ -2421,13 +2444,19 @@ def plot_params_vs_z(result, like, zs, source, ref, path, n_draws=200,
                        label=f"pivot $z_p={par.z_pivot:g}$")
         if anchored:   # exponent derived from the two anchor values
             lo = result.samples[:, result.names.index(f"{sample}_zlo")]
-            ratio = (result.samples[:, result.names.index(f"{sample}_ratio")]
-                     if f"{sample}_ratio" in result.names else
-                     result.samples[:, result.names.index(f"{sample}_zhi")]
-                     / lo)
-            with np.errstate(divide="ignore", invalid="ignore"):
-                expo = (np.log(ratio)
-                        / np.log((1 + par.z_hi) / (1 + par.z_lo)))
+            if model_of[sample][1]:   # log10 M: exponent of M itself
+                hi = result.samples[:, result.names.index(f"{sample}_zhi")]
+                expo = ((hi - lo)
+                        / np.log10((1 + par.z_hi) / (1 + par.z_lo)))
+            else:
+                ratio = (result.samples[:, result.names.index(
+                             f"{sample}_ratio")]
+                         if f"{sample}_ratio" in result.names else
+                         result.samples[:, result.names.index(
+                             f"{sample}_zhi")] / lo)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    expo = (np.log(ratio)
+                            / np.log((1 + par.z_hi) / (1 + par.z_lo)))
             q16, q50, q84 = np.nanpercentile(expo, [16, 50, 84])
             txt = (rf"exponent $= {q50:.2f}^{{+{q84 - q50:.2f}}}"
                    rf"_{{-{q50 - q16:.2f}}}$" "\n(from its values at "
@@ -2741,7 +2770,8 @@ def run_joint(args):
     params, roles = build_joint_parameters(
         spec, args.shuntov, zs, args.z_pivot, args.no_evolve,
         exponent_prior=exponent_prior(args), priors=param_priors(args),
-        slope_evolution=args.slope_evolution)
+        slope_evolution=args.slope_evolution,
+        mc_evolution=args.mc_evolution)
     anchored, ratios = anchored_names(params), ratio_names(params)
     print("Exponent prior (each evolving parameter"
           + (f" but {', '.join(anchored + ratios)}" if anchored + ratios
@@ -3042,6 +3072,14 @@ def parse_args():
                          "both z, no direction imposed; 'pivot': A(z_p) and "
                          "an exponent, like the other parameters (the form "
                          "of runs before 2026-11-30)")
+    ap.add_argument("--Mc-evolution", dest="mc_evolution",
+                    choices=MC_EVOLUTION_CHOICES, default=None,
+                    help="--joint, logMc free: 'anchored' (default) gives "
+                         "Mc through log10 Mc at the lowest and highest "
+                         "fitted z (logMc_zlo, logMc_zhi, each with the "
+                         "logMc prior), the same power law as a; 'pivot': "
+                         "logMc at z_p and an exponent (the form of runs "
+                         "before 2026-12-02)")
     ap.add_argument("--logMc-prior", dest="logMc_prior", type=float,
                     nargs=2, default=None, metavar=("LO", "HI"),
                     help="flat prior of log10(Mc/Msun) (of its value at z_p "
@@ -3083,6 +3121,10 @@ def parse_args():
         ap.error("--slope-evolution only applies to --joint fits")
     if args.slope_evolution is None:
         args.slope_evolution = "ratio"
+    if args.mc_evolution is not None and not args.joint:
+        ap.error("--Mc-evolution only applies to --joint fits")
+    if args.mc_evolution is None:
+        args.mc_evolution = "anchored"
     if args.exponent_prior is not None:
         if not args.joint:
             ap.error("--exponent-prior only applies to --joint fits")

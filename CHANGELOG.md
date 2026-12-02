@@ -59,6 +59,14 @@
     `..._sigmaMh=anchors` folders.
   - `tests/test_scatter.py` rewritten for this API (the committed version
     targeted a callable `sigma_UV_linear` that was never implemented).
+- `fit_uvlf.py --joint`: a free `logMc` now evolves by default through its
+  values at the lowest and highest fitted redshift (`logMc_zlo`,
+  `logMc_zhi`, each with the logMc prior), the same power law as `a`
+  (`--Mc-evolution anchored`). `--Mc-evolution pivot` restores the earlier
+  (`logMc_0`, `logMc_1`) form. The params-vs-z plot now quotes the right
+  exponent for a mass given at two redshifts.
+- `examples/run_joint_dynesty_models.sh`: runs 43 joint dynesty fits
+  (evolving or constant eps0, Mc, a, b and sigma_UV forms) in the container.
 - `satellites=False` on the HOD models (`UVHODModel`, `MstarHODModel` and
   the FFB variants): `N_sat = 0`, so the abundance, bias and halomod
   clustering are those of centrals only. It is a model parameter (in
