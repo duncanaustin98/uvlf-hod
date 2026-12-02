@@ -35,6 +35,45 @@ the abundance at M_UV = -23 and <0.5% fainter than -21). Centrals-only runs
 go in ``..._nosat`` folders and record ``"satellites": false`` in the run
 settings; runs with satellites have neither, as before this option.
 
+Scatter (``--sigma-mh``): by default sigma_UV, the scatter in M_UV at fixed
+halo mass, is a constant (as in Shuntov+25). ``--sigma-mh`` makes it linear
+in log halo mass,
+    sigma_UV(Mh) = sigma_UV + dsigma_UV_dlogMh * log10(Mh / 10^10.5 Msun),
+smoothed by a softplus, w ln(1 + exp(sigma_lin / w)) with w =
+halogal.config.SIGMA_SOFTPLUS_WIDTH (0.05 mag), so that it bends towards 0
+instead of crossing it (it equals the line wherever that is >> w). There
+is no floor.
+``sigma_UV`` is then the scatter at Mh = 10^10.5 Msun (the pivot,
+halogal.config.SIGMA_LOGMH_PIVOT) and the slope ``dsigma_UV_dlogMh``
+(mag/dex, flat prior in PRIORS) is fitted too, unless fixed with ``--fix
+dsigma_UV_dlogMh=VALUE``. With ``--joint`` both evolve with redshift like
+every other free parameter (``sigma_UV_0``, ``sigma_UV_1``,
+``dsigma_UV_dlogMh_0``, ``dsigma_UV_dlogMh_1``; ``--no-evolve
+dsigma_UV_dlogMh`` keeps the slope constant in z). Without ``--sigma-mh``
+the slope is left out of the fit, the folders and the run settings
+altogether, so earlier runs resume as before; ``--sigma-mh`` runs go in
+``..._sigmaMh`` folders and record ``"sigma_mh"`` in their run settings.
+
+``--sigma-mh anchors`` gives the same line through its values at two halo
+masses instead of a value and a slope (a slope is hard to put a prior on):
+``sigma_UV_Mlo`` = sigma_UV(10^9.5 Msun) and ``sigma_UV_Mhi`` =
+sigma_UV(10^11.5 Msun) (halogal.config.SIGMA_ANCHOR_LOGMH), each with the
+flat prior of sigma_UV, joined by a straight line in sigma_UV-log10 Mh
+(extrapolated beyond them, and softplus-smoothed as above). ``sigma_UV`` and
+``dsigma_UV_dlogMh`` are then not fitted (they follow from the two anchors).
+With ``--joint`` the whole sigma_UV(Mh) has a single redshift dependence:
+    sigma_UV(Mh, z) = sigma_UV(Mh, z_p) * ((1 + z) / (1 + z_p))**sigma_UV_1,
+i.e. the anchors are sampled at z_p (``sigma_UV_Mlo_0``, ``sigma_UV_Mhi_0``,
+each with the sigma_UV prior) and share one exponent ``sigma_UV_1``
+(EXPONENT_PRIOR), so the line keeps its shape and only its normalisation
+evolves. ``--no-evolve sigma_UV`` makes it constant in z. These runs go in
+``..._sigmaMh=anchors`` folders.
+
+    python examples/fit_uvlf.py --z 7 --sigma-mh                   # sigma(Mh)
+    python examples/fit_uvlf.py --z all --joint --sigma-mh         # sigma(Mh, z)
+    python examples/fit_uvlf.py --z 7 --sigma-mh anchors           # 2 masses
+    python examples/fit_uvlf.py --z all --joint --sigma-mh anchors
+
 The dust choice is part of the output folder name (``..._dust=<choice>``) and of
 the run settings stored with the chain, so fits with different dust are
 never mixed. Folders without ``_dust=`` predate this option: their chains
@@ -242,7 +281,9 @@ from halogal.inference import (  # noqa: E402
     ModelParametrization, Dataset, GaussianLikelihood, EmceeSampler,
     DynestySampler,
 )
-from halogal.inference.parametrization import HOD_PARAM_SPEC  # noqa: E402
+from halogal.inference.parametrization import (  # noqa: E402
+    HOD_PARAM_SPEC, sigma_line_at)
+from halogal.config import SIGMA_ANCHOR_LOGMH  # noqa: E402
 from halogal.dust import (DEFAULT_DUST, BetaDust, LinearBetaMUV,  # noqa: E402
                           NoDust, resolve_dust)
 from halogal.luminosity import MUV_from_SFR  # noqa: E402
@@ -288,6 +329,14 @@ PRIORS = {
     "a": Uniform(SLOPE_MIN, 1.5),
     "b": Uniform(SLOPE_MIN, SLOPE_B_MAX),
     "sigma_UV": Uniform(1e-3, 10.0),
+    # --sigma-mh only: d sigma_UV / d log10 Mh in mag/dex (sigma_UV is then
+    # the scatter at Mh = 10^10.5 Msun). +-2 mag/dex changes the scatter by
+    # several mag across the ~2 dex of halo mass the UVLF probes.
+    "dsigma_UV_dlogMh": Uniform(-2.0, 2.0),
+    # --sigma-mh anchors only: sigma_UV at Mh = 10^9.5 and 10^11.5 Msun,
+    # with the prior of sigma_UV
+    "sigma_UV_Mlo": Uniform(1e-3, 10.0),
+    "sigma_UV_Mhi": Uniform(1e-3, 10.0),
     "logMcut": Uniform(7.0, 17.0),
     "logMsat": Uniform(10.0, 16.0),
     "asat": Uniform(0.0, 2.0),
@@ -312,6 +361,20 @@ def output_root(lit_names=()):
 
 #: Sampling names of the satellite HOD parameters (dropped without --satellites).
 SAT_NAMES = ("logMcut", "logMsat", "asat")
+#: Halo-mass slope of sigma_UV (dropped without --sigma-mh).
+SIGMA_SLOPE = "dsigma_UV_dlogMh"
+#: sigma_UV at the two anchor halo masses (only with --sigma-mh anchors,
+#: which drops sigma_UV and SIGMA_SLOPE instead).
+SIGMA_ANCHORS = ("sigma_UV_Mlo", "sigma_UV_Mhi")
+SIGMA_MH_CHOICES = ("slope", "anchors")
+
+
+def sigma_unused(spec):
+    """Scatter parameters left out of the fit for ``spec.sigma_mh``."""
+    mode = getattr(spec, "sigma_mh", None)
+    if mode == "anchors":
+        return ("sigma_UV", SIGMA_SLOPE)
+    return SIGMA_ANCHORS + (() if mode == "slope" else (SIGMA_SLOPE,))
 
 
 class FixedSpec(dict):
@@ -320,8 +383,15 @@ class FixedSpec(dict):
     ``satellites`` is False for a centrals-only fit (``--no-satellites``):
     the :data:`SAT_NAMES` are then neither fixed nor free, but left out of
     the fit, and the model has no satellites.
+
+    ``sigma_mh`` is the form of a mass-dependent scatter (``--sigma-mh``):
+    ``"slope"`` (sigma_UV and :data:`SIGMA_SLOPE`) or ``"anchors"``
+    (:data:`SIGMA_ANCHORS`), or None for a constant sigma_UV. The
+    parameters of the other forms are left out of the fit
+    (:func:`sigma_unused`).
     """
     satellites = True
+    sigma_mh = None
 
 
 def fit_names(spec):
@@ -329,10 +399,11 @@ def fit_names(spec):
     names = [s[1] for s in HOD_PARAM_SPEC]
     if not getattr(spec, "satellites", True):
         names = [n for n in names if n not in SAT_NAMES]
-    return names
+    unused = sigma_unused(spec)
+    return [n for n in names if n not in unused]
 
 
-def fixed_spec(fix_args=(), free_args=(), satellites=False):
+def fixed_spec(fix_args=(), free_args=(), satellites=False, sigma_mh=None):
     """Fixed parameters as ``{name: value or None}``, None = Shuntov+25 at z.
 
     Starts from :data:`FIXED_SHUNTOV`. Each item of ``fix_args`` is ``NAME``
@@ -340,7 +411,10 @@ def fixed_spec(fix_args=(), free_args=(), satellites=False):
     log10); each name in ``free_args`` is fitted instead. Ordered as in
     ``HOD_PARAM_SPEC``. With ``satellites=False`` (the default, as on the
     command line) the satellite parameters are left out (a
-    :class:`FixedSpec` with ``satellites = False``).
+    :class:`FixedSpec` with ``satellites = False``). The scatter
+    parameters not used by ``sigma_mh`` (None: constant sigma_UV, the
+    default; ``"slope"``; ``"anchors"``) are left out likewise
+    (:func:`sigma_unused`); those used are free unless in ``fix_args``.
     """
     valid = [spec[1] for spec in HOD_PARAM_SPEC]
     spec = {n: None for n in FIXED_SHUNTOV}
@@ -378,6 +452,24 @@ def fixed_spec(fix_args=(), free_args=(), satellites=False):
                              "fixed or fitted without satellites")
         out = FixedSpec((n, v) for n, v in out.items() if n not in SAT_NAMES)
         out.satellites = False
+    if sigma_mh not in (None, *SIGMA_MH_CHOICES):
+        raise ValueError(f"sigma_mh must be None or one of {SIGMA_MH_CHOICES}")
+    probe = FixedSpec()
+    probe.sigma_mh = sigma_mh
+    unused = sigma_unused(probe)
+    bad = sorted({item.partition("=")[0].strip() for item in fix_args}
+                 .union(free_args).intersection(unused))
+    if bad:
+        raise SystemExit(
+            f"{', '.join(bad)}: not part of the "
+            + (f"--sigma-mh {sigma_mh}" if sigma_mh else "constant-sigma_UV")
+            + " model. Scatter parameters: sigma_UV (constant); sigma_UV, "
+            f"{SIGMA_SLOPE} (--sigma-mh slope); {', '.join(SIGMA_ANCHORS)} "
+            "(--sigma-mh anchors)")
+    satellites_on = out.satellites
+    out = FixedSpec((n, v) for n, v in out.items() if n not in unused)
+    out.satellites = satellites_on
+    out.sigma_mh = sigma_mh
     return out
 
 
@@ -389,9 +481,11 @@ def fixed_label(spec, source="evo", dust=None):
     (``--shuntov``: ``evo``, ``z4.3``, ``z5.4`` or ``z7.3``) and the
     ``--dust`` choice, e.g.
     ``fixed=logMc+b+logMcut+logMsat+asat_shuntov25_z7.3_dust=epochs``;
-    ``_nosat`` is appended for a centrals-only fit. With nothing fixed it is
-    ``all_free[_dust=<dust>][_nosat]``: no Shuntov+25 values are used, so
-    the source is left out.
+    ``_nosat`` is appended for a centrals-only fit, then ``_sigmaMh`` for a
+    mass-dependent sigma_UV (``--sigma-mh``; ``_sigmaMh=anchors`` for
+    ``--sigma-mh anchors``). With nothing fixed it is
+    ``all_free[_dust=<dust>][_nosat][_sigmaMh...]``: no Shuntov+25 values are
+    used, so the source is left out.
     """
     if spec:
         base = "fixed=" + "+".join(spec) + f"_shuntov25_{source}"
@@ -399,7 +493,9 @@ def fixed_label(spec, source="evo", dust=None):
         base = "all_free"
     return (base
             + ("" if dust is None else f"_dust={dust}")
-            + ("" if getattr(spec, "satellites", True) else "_nosat"))
+            + ("" if getattr(spec, "satellites", True) else "_nosat")
+            + {None: "", "slope": "_sigmaMh", "anchors": "_sigmaMh=anchors"}[
+                getattr(spec, "sigma_mh", None)])
 
 
 def _prior_record(prior):
@@ -604,6 +700,9 @@ LABELS = {
     "a": r"$a$",
     "b": r"$b$",
     "sigma_UV": r"$\sigma_{\rm UV}$",
+    "dsigma_UV_dlogMh": r"${\rm d}\sigma_{\rm UV}/{\rm d}\log_{10}M_{\rm h}$",
+    "sigma_UV_Mlo": rf"$\sigma_{{\rm UV}}(10^{{{SIGMA_ANCHOR_LOGMH[0]:g}}}M_\odot)$",
+    "sigma_UV_Mhi": rf"$\sigma_{{\rm UV}}(10^{{{SIGMA_ANCHOR_LOGMH[1]:g}}}M_\odot)$",
     "logMcut": r"$\log_{10}(M_{\rm cut}/M_\odot)$",
     "logMsat": r"$\log_{10}(M_{\rm sat}/M_\odot)$",
     "asat": r"$\alpha_{\rm sat}$",
@@ -612,7 +711,11 @@ LABELS = {
 # z_p, <x>_1 the exponent of (1+z)/(1+z_p); for masses of M itself.
 _PL_SYMBOLS = {"eps0": r"\epsilon_0", "logMc": r"M_c", "a": "a", "b": "b",
                "sigma_UV": r"\sigma_{\rm UV}", "logMcut": r"M_{\rm cut}",
-               "logMsat": r"M_{\rm sat}", "asat": r"\alpha_{\rm sat}"}
+               "logMsat": r"M_{\rm sat}", "asat": r"\alpha_{\rm sat}",
+               "dsigma_UV_dlogMh":
+                   r"{\rm d}\sigma_{\rm UV}/{\rm d}\log_{10}M_{\rm h}",
+               "sigma_UV_Mlo": rf"\sigma_{{\rm UV}}(10^{{{SIGMA_ANCHOR_LOGMH[0]:g}}})",
+               "sigma_UV_Mhi": rf"\sigma_{{\rm UV}}(10^{{{SIGMA_ANCHOR_LOGMH[1]:g}}})"}
 for _n, _sym in _PL_SYMBOLS.items():
     LABELS[f"{_n}_0"] = (rf"$\log_{{10}}({_sym}/M_\odot)\,|_{{z_p}}$"
                          if _n.startswith("log") else rf"${_sym}\,|_{{z_p}}$")
@@ -656,12 +759,20 @@ def shuntov25_values(z, source="evo"):
     they are whatever ``z`` is fitted.
     """
     if source in SHUNTOV25_BINS:
-        return dict(SHUNTOV25_BINS[source])
-    if source != "evo":
+        # Shuntov+25 fit a mass-independent scatter: zero halo-mass slope,
+        # sigma_UV at both anchor masses
+        vals = dict(SHUNTOV25_BINS[source])
+    elif source == "evo":
+        model = ModelParametrization("evolution").params_for_redshift({}, z)
+        vals = {sample: (np.log10(model[name]) if is_log else model[name])
+                for name, sample, is_log, _, _ in HOD_PARAM_SPEC
+                if name in model}
+    else:
         raise ValueError(f"unknown Shuntov+25 source {source!r}")
-    model = ModelParametrization("evolution").params_for_redshift({}, z)
-    return {sample: (np.log10(model[name]) if is_log else model[name])
-            for name, sample, is_log, _, _ in HOD_PARAM_SPEC}
+    vals.setdefault(SIGMA_SLOPE, 0.0)
+    for name in SIGMA_ANCHORS:
+        vals[name] = vals["sigma_UV"]
+    return vals
 
 
 def shuntov_label(source):
@@ -726,9 +837,19 @@ def fixed_lines(spec, shuntov, ref):
 
 
 def satellite_lines(spec):
-    """Plot note for a centrals-only fit."""
-    return ([] if getattr(spec, "satellites", True)
-            else ["no satellites (centrals only)"])
+    """Plot notes for a centrals-only fit and a mass-dependent sigma_UV."""
+    from halogal.config import SIGMA_ANCHOR_LOGMH, SIGMA_LOGMH_PIVOT
+
+    return (([] if getattr(spec, "satellites", True)
+             else ["no satellites (centrals only)"])
+            + ({"slope": [rf"$\sigma_{{\rm UV}}$ at $\log_{{10}}M_{{\rm h}} = "
+                          rf"{SIGMA_LOGMH_PIVOT:g}$, linear in "
+                          rf"$\log_{{10}}M_{{\rm h}}$"],
+                "anchors": [rf"$\sigma_{{\rm UV}}$ linear in "
+                            rf"$\log_{{10}}M_{{\rm h}}$ through "
+                            rf"$\log_{{10}}M_{{\rm h}} = {SIGMA_ANCHOR_LOGMH[0]:g},"
+                            rf"\ {SIGMA_ANCHOR_LOGMH[1]:g}$"]}
+               .get(getattr(spec, "sigma_mh", None), [])))
 
 
 def plot_corner(result, truths, path, header, fixed_txt=""):
@@ -1173,12 +1294,16 @@ def plot_muv_mhalo(result, like, dataset, shuntov, z, path, n_draws=200,
                    seed=0, spec=None, ref="Shuntov+25"):
     """Mean M_UV(Mh) of centrals (dust attenuated, as fitted): posterior
     median and 16-84% band, +-sigma_UV about the median (the intrinsic
-    log-normal scatter of the HOD), the reference curve, and the fitted M_UV
-    bins."""
+    log-normal scatter of the HOD; a function of Mh with --sigma-mh), the
+    reference curve, and the fitted M_UV bins."""
     muv = halo_relation(result, like, shuntov, z,
                         lambda m, Mh: m.MUV(Mh), n_draws, seed)
-    sigma = float(like.parametrization.params_for_redshift(
-        result.median_params(), z)["sigma_UV"])   # free or fixed
+    median_model = set_model(plot_observables(like, z), like.parametrization,
+                             result.median_params(), z)   # free or fixed
+    sigma = np.broadcast_to(median_model.scatter(10**LOG10_MH_GRID),
+                            LOG10_MH_GRID.shape)
+    sigma_txt = (rf"$\sigma_{{\rm UV}}={sigma[0]:.2f}$" if np.all(sigma == sigma[0])
+                 else rf"$\sigma_{{\rm UV}}(M_{{\rm h}})$")
 
     fig, ax = plt.subplots(figsize=(7, 5.5))
     bright, faint = fitted_muv_range(dataset)
@@ -1188,7 +1313,7 @@ def plot_muv_mhalo(result, like, dataset, shuntov, z, path, n_draws=200,
         ax.plot(LOG10_MH_GRID, muv["median"] + sign * sigma,
                 color="tab:blue", ls=":", lw=1.2,
                 label=(rf"median $\pm\,\sigma_{{\rm UV}}$ "
-                       rf"($\sigma_{{\rm UV}}={sigma:.2f}$, scatter)"
+                       rf"({sigma_txt}, scatter)"
                        if sign > 0 else None))
     ax.fill_between(LOG10_MH_GRID, muv["lo"], muv["hi"], color="tab:blue",
                     alpha=0.3, lw=0, label="posterior 16-84%")
@@ -1719,7 +1844,25 @@ def run_settings(args, params, dataset):
     }
     if not args.satellites:  # only recorded when off, so older runs match
         settings["satellites"] = False
+    settings.update(sigma_mh_settings(args))
     return json.loads(json.dumps(settings))  # normalise as stored
+
+
+def sigma_mh_settings(args):
+    """Run-settings entry of a mass-dependent sigma_UV (``--sigma-mh``):
+    its pivot halo mass and softplus width. Empty without it, so the settings of
+    constant-scatter runs are those of runs made before the option."""
+    if not getattr(args, "sigma_mh", False):
+        return {}
+    from halogal.config import (SIGMA_ANCHOR_LOGMH, SIGMA_LOGMH_PIVOT,
+                                SIGMA_SOFTPLUS_WIDTH)
+
+    entry = {"logMh_pivot": SIGMA_LOGMH_PIVOT, "form": "softplus",
+             "softplus_width": SIGMA_SOFTPLUS_WIDTH}
+    if args.sigma_mh == "anchors":
+        entry.update(parametrization="anchors",
+                     anchor_logMh=list(SIGMA_ANCHOR_LOGMH))
+    return {"sigma_mh": entry}
 
 
 def prepare_checkpoint(path, settings, ndim):
@@ -2038,7 +2181,10 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
 
     Free parameters (not in ``spec``): ``<x>_0`` with prior ``priors[x]``
     (default :data:`PRIORS`) and
-    ``<x>_1`` with EXPONENT_PRIOR (fixed at 0 if in ``no_evolve``). Free
+    ``<x>_1`` with EXPONENT_PRIOR (fixed at 0 if in ``no_evolve``); with
+    ``--sigma-mh anchors`` the free sigma_UV anchors get only ``<x>_0`` and
+    share the one exponent ``sigma_UV_1`` (fixed at 0 if ``sigma_UV`` is in
+    ``no_evolve``). Free
     SFE slopes that evolve are instead given through their values at
     min(zs) and max(zs) (see :func:`slope_form`): ``<x>_zlo`` and
     ``<x>_zhi``, both with prior ``priors[x]`` (anchored), or ``<x>_zlo``,
@@ -2054,6 +2200,11 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
     start = shuntov_powerlaw(source, zs, z_pivot)
     linear = shuntov_linear_coeffs(source)
     params, roles = [], {}
+    # --sigma-mh anchors: the free anchors get only their value at z_p and
+    # share the exponent of sigma_UV as a whole (added after the loop)
+    shared = getattr(spec, "sigma_mh", None) == "anchors"
+    shared_used = False
+    exp_prior = EXPONENT_PRIOR if exponent_prior is None else exponent_prior
     for _, sample, _, slope, offset in HOD_PARAM_SPEC:
         if sample not in fit_names(spec):
             continue
@@ -2079,7 +2230,12 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
                                         value=start[name] if ok else None))
             continue
         amp, exp = f"{sample}_0", f"{sample}_1"
-        exp_prior = EXPONENT_PRIOR if exponent_prior is None else exponent_prior
+        if shared and sample in SIGMA_ANCHORS:
+            ok = np.isfinite(amp_prior.logpdf(start[amp]))
+            params.append(Parameter(amp, amp_prior,
+                                    value=start[amp] if ok else None))
+            shared_used = True
+            continue
         for name, prior in ((amp, amp_prior), (exp, exp_prior)):
             if name == exp and sample in no_evolve:
                 params.append(Parameter(name, fixed=True, value=0.0))
@@ -2087,6 +2243,15 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
                 continue
             ok = np.isfinite(prior.logpdf(start[name]))
             params.append(Parameter(name, prior,
+                                    value=start[name] if ok else None))
+    if shared_used:
+        name = "sigma_UV_1"
+        if "sigma_UV" in no_evolve:
+            params.append(Parameter(name, fixed=True, value=0.0))
+            roles[name] = ("sigma_UV", "no_evolve")
+        else:
+            ok = np.isfinite(exp_prior.logpdf(start[name]))
+            params.append(Parameter(name, exp_prior,
                                     value=start[name] if ok else None))
     if not params or all(p.fixed for p in params):
         raise SystemExit("Every parameter is fixed: nothing to fit.")
@@ -2182,6 +2347,7 @@ def joint_run_settings(args, params, datasets):
     }
     if not args.satellites:  # only recorded when off, so older runs match
         settings["satellites"] = False
+    settings.update(sigma_mh_settings(args))
     return json.loads(json.dumps(settings))
 
 
@@ -2204,9 +2370,12 @@ def plot_params_vs_z(result, like, zs, source, ref, path, n_draws=200,
     par = like.parametrization
     model_of = {sample: (model, is_log)
                 for model, sample, is_log, _, _ in HOD_PARAM_SPEC}
+    anchors_mode = getattr(par, "sigma_anchors", False)
     shown = [sample for _, sample, *_ in HOD_PARAM_SPEC
              if any(f"{sample}{s}" in result.parameter_set.names
-                    for s in ("_0", "_1", "_zlo"))]
+                    for s in ("_0", "_1", "_zlo"))
+             # with anchors, sigma_UV_1 is their shared exponent
+             and not (anchors_mode and sample == "sigma_UV")]
     z_grid = np.linspace(min(zs) - 0.5, max(zs) + 0.5, 56)
 
     def curves(named):
@@ -2214,7 +2383,11 @@ def plot_params_vs_z(result, like, zs, source, ref, path, n_draws=200,
         out = {}
         for sample in shown:
             model, is_log = model_of[sample]
-            v = np.array([r[model] for r in rows])
+            if sample in SIGMA_ANCHORS:   # converted to sigma_UV + slope
+                logm = SIGMA_ANCHOR_LOGMH[SIGMA_ANCHORS.index(sample)]
+                v = np.array([sigma_line_at(r, logm) for r in rows])
+            else:
+                v = np.array([r[model] for r in rows])
             out[sample] = np.log10(v) if is_log else v
         return out
 
@@ -2238,6 +2411,10 @@ def plot_params_vs_z(result, like, zs, source, ref, path, n_draws=200,
         for z in zs:
             ax.axvline(z, color="0.85", lw=0.8, zorder=0)
         exp = f"{sample}_1"
+        shared_exp = (anchors_mode and sample in SIGMA_ANCHORS
+                      and exp not in result.names)
+        if shared_exp:
+            exp = "sigma_UV_1"
         anchored = f"{sample}_zlo" in result.names
         if not anchored:
             ax.axvline(par.z_pivot, color="0.4", ls=":", lw=1,
@@ -2259,7 +2436,9 @@ def plot_params_vs_z(result, like, zs, source, ref, path, n_draws=200,
             j = result.names.index(exp)
             q16, q50, q84 = np.percentile(result.samples[:, j], [16, 50, 84])
             txt = (rf"exponent $= {q50:.2f}^{{+{q84 - q50:.2f}}}"
-                   rf"_{{-{q50 - q16:.2f}}}$")
+                   rf"_{{-{q50 - q16:.2f}}}$"
+                   + ("\n(shared by all of $\\sigma_{\\rm UV}(M_{\\rm h})$)"
+                      if shared_exp else ""))
         else:
             txt = "constant in z"
         ax.text(0.97, 0.95, txt, transform=ax.transAxes, ha="right",
@@ -2528,12 +2707,18 @@ def run_joint(args):
     [_const=..]/z=<z1>+<z2>+...[_n]/``.
     """
     zs = args.redshifts
-    spec = fixed_spec(args.fix, args.free, args.satellites)
-    bad = [n for n in args.no_evolve
-           if n in spec or n not in PRIORS or n not in fit_names(spec)]
+    spec = fixed_spec(args.fix, args.free, args.satellites, args.sigma_mh)
+    evolving = [n for n in fit_names(spec) if n not in spec and n in PRIORS]
+    if spec.sigma_mh == "anchors":   # one exponent for the whole sigma_UV
+        evolving = [n for n in evolving if n not in SIGMA_ANCHORS] + (
+            ["sigma_UV"] if any(n not in spec for n in SIGMA_ANCHORS) else [])
+    bad = [n for n in args.no_evolve if n not in evolving]
     if bad:
         raise SystemExit(f"--no-evolve {', '.join(bad)}: only free "
-                         "parameters can be held constant in z")
+                         "parameters can be held constant in z"
+                         + (" (with --sigma-mh anchors the anchors share "
+                            "one exponent: --no-evolve sigma_UV)"
+                            if set(bad) & set(SIGMA_ANCHORS) else ""))
     ref = shuntov_label(args.shuntov)
     print(f"Joint fit of z = {', '.join(f'{z:g}' for z in zs)}: free "
           "parameters evolve as A(z) = A(z_p) [(1+z)/(1+z_p)]^A_1, "
@@ -2609,7 +2794,8 @@ def run_joint(args):
     like = GaussianLikelihood(
         datasets + [ds for ds, _ in lit_all],
         ModelParametrization("powerlaw", params, z_pivot=args.z_pivot,
-                             z_lo=min(zs), z_hi=max(zs)),
+                             z_lo=min(zs), z_hi=max(zs),
+                             sigma_anchors=spec.sigma_mh == "anchors"),
         hmf_points=args.hmf_points,
         model_kwargs=model_kwargs(args))
     ctx = dict(args=args, like=like, zs=zs, ref=ref, spec=spec,
@@ -2742,6 +2928,17 @@ def parse_args():
                          "asat fixed at Shuntov+25 unless --free'd); by "
                          "default the model is centrals only "
                          "(--no-satellites)")
+    ap.add_argument("--sigma-mh", nargs="?", const="slope", default=None,
+                    choices=SIGMA_MH_CHOICES,
+                    help="mass-dependent scatter, linear in log10 Mh and "
+                         "smoothed to tend to 0 instead of crossing it. "
+                         "'slope' (the default with no value): sigma_UV at "
+                         "10^10.5 Msun and the slope dsigma_UV_dlogMh "
+                         "(mag/dex). 'anchors': sigma_UV_Mlo and "
+                         "sigma_UV_Mhi, sigma_UV at 10^9.5 and 10^11.5 Msun "
+                         "(each with the sigma_UV prior), joined by a "
+                         "straight line. With --joint the parameters evolve "
+                         "with z. Default: constant sigma_UV")
     ap.add_argument("--dust", choices=(*DUST_CHOICES, *DUST_ALIASES),
                     default="bouwens14",
                     help="dust prescription: 'bouwens14' (Bouwens+14 "
@@ -2757,7 +2954,11 @@ def parse_args():
     ap.add_argument("--fix", action="append", default=[],
                     metavar="NAME[=VALUE]",
                     help="fix NAME (eps0, logMc, a, b, sigma_UV, logMcut, "
-                         "logMsat, asat; masses in log10): at its Shuntov+25 "
+                         "logMsat, asat; with --sigma-mh also "
+                         "dsigma_UV_dlogMh, with --sigma-mh anchors "
+                         "sigma_UV_Mlo, sigma_UV_Mhi instead of sigma_UV; "
+                         "masses in log10): at its Shuntov+25 (for "
+                         "dsigma_UV_dlogMh: 0) "
                          "value at z if no VALUE is given, else at VALUE. "
                          f"Default fixed set: {', '.join(FIXED_SHUNTOV)} "
                          "(Shuntov+25). Repeatable")
@@ -2911,14 +3112,18 @@ def run_redshift(args):
     (interrupted before any step was saved).
     """
     z = args.z
-    spec = fixed_spec(args.fix, args.free, args.satellites)
+    spec = fixed_spec(args.fix, args.free, args.satellites, args.sigma_mh)
 
     shuntov = shuntov25_values(z, args.shuntov)
     ref = shuntov_label(args.shuntov)
     print(f"{ref} parameters" + (f" at z={z:g}:" if args.shuntov ==
                                  "evo" else " (Table 2 medians):"))
     for name, val in shuntov.items():
-        if name not in fit_names(spec):
+        if name in sigma_unused(spec):
+            state = ("not used: constant sigma_UV (--sigma-mh to fit it)"
+                     if spec.sigma_mh is None else
+                     f"not used with --sigma-mh {spec.sigma_mh}")
+        elif name not in fit_names(spec):
             state = "not used: no satellites"
         elif name not in spec:
             state = "free (start)"
@@ -2971,7 +3176,9 @@ def run_redshift(args):
           + (" (literature points: group literature)" if lit else ""))
     like = GaussianLikelihood(
         [dataset] + [ds for ds, _ in lit],
-        ModelParametrization("fixed_z", params), hmf_points=args.hmf_points,
+        ModelParametrization("fixed_z", params,
+                             sigma_anchors=spec.sigma_mh == "anchors"),
+        hmf_points=args.hmf_points,
         model_kwargs=model_kwargs(args))
     ctx = dict(args=args, shuntov=shuntov, ref=ref, like=like, spec=spec,
                dataset=dataset, data_all=data_all, params=params, lit=lit)
@@ -3392,6 +3599,12 @@ def main():
     print("Satellites: " + ("on (--satellites)" if args.satellites
                             else "off (centrals only; --satellites to "
                                  "include them)"))
+    print("Scatter: " + {
+        None: "constant sigma_UV (--sigma-mh for sigma_UV(Mh))",
+        "slope": "sigma_UV linear in log10 Mh, given at 10^10.5 Msun with a "
+                 "slope (--sigma-mh slope)",
+        "anchors": "sigma_UV linear in log10 Mh, given at 10^9.5 and "
+                   "10^11.5 Msun (--sigma-mh anchors)"}[args.sigma_mh])
     if args.joint:
         _sigterm_to_keyboardinterrupt()
         try:

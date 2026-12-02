@@ -5,8 +5,29 @@ likelihood. Given the named parameter dictionary produced by a
 :class:`~halogal.inference.parameters.ParameterSet`, a
 :class:`ModelParametrization` returns, for any redshift, the dictionary of
 **model** HOD parameters that :class:`~halogal.model.Observables` consumes
-(``eps0, Mc, a, b, sigma_UV, Mcut, Msat, asat`` with *linear* masses in
-M_sun).
+(``eps0, Mc, a, b, sigma_UV, dsigma_UV_dlogMh, Mcut, Msat, asat`` with
+*linear* masses in M_sun).
+
+``dsigma_UV_dlogMh`` is the halo-mass slope of the UV scatter,
+``sigma_UV(Mh) = sigma_UV + dsigma_UV_dlogMh * log10(Mh / 10**10.5)`` (see
+:meth:`halogal.model.BaseHODModel.scatter`). It defaults to 0 in every mode
+(constant scatter, as in Shuntov+25), so it only matters when it is sampled
+(``dsigma_UV_dlogMh`` in ``fixed_z`` mode; its ``d_dsigmaUV_dlogMh_dz`` /
+``C_dsigmaUV_dlogMh``, ``dsigma_UV_dlogMh_0`` / ``_1``, ... in the evolving
+modes, which make both the scatter and its mass slope depend on redshift).
+
+With ``sigma_anchors=True`` the same line is instead sampled through its
+values at two halo masses, ``sigma_UV_Mlo`` at ``10**9.5`` and
+``sigma_UV_Mhi`` at ``10**11.5`` M_sun (``config.SIGMA_ANCHOR_LOGMH``),
+each evolving with z like any other parameter (``sigma_UV_Mlo_0``, ...).
+In ``powerlaw`` mode the two anchors may instead share one exponent,
+``sigma_UV_1`` (the redshift exponent of sigma_UV as a whole): give
+``sigma_UV_Mlo_0``, ``sigma_UV_Mhi_0`` and ``sigma_UV_1``, and the whole
+line scales as ``((1 + z) / (1 + z_pivot))**sigma_UV_1``, keeping its shape.
+:meth:`ModelParametrization.params_for_redshift` converts them to
+``sigma_UV`` and ``dsigma_UV_dlogMh`` at each z, so the model only ever sees
+those two. Flat priors on two scatters are easier to set than one on a
+slope.
 
 Three modes:
 
@@ -61,11 +82,16 @@ before the model is called.
 
 import math
 
-from ..config import DEFAULT_HOD_PARAMS, DEFAULT_REDSHIFT_EVOLUTION
+from ..config import (DEFAULT_HOD_PARAMS, DEFAULT_REDSHIFT_EVOLUTION,
+                      SIGMA_ANCHOR_LOGMH, SIGMA_LOGMH_PIVOT)
 from ..models.parametrization import RedshiftParametrization
 
 __all__ = [
     "HOD_PARAM_SPEC",
+    "SIGMA_ANCHOR_NAMES",
+    "SIGMA_SHARED_EXPONENT",
+    "sigma_line_from_anchors",
+    "sigma_line_at",
     "MODEL_PARAM_NAMES",
     "fixed_z_param_names",
     "evolution_param_names",
@@ -78,7 +104,7 @@ __all__ = [
 ]
 
 
-# Canonical specification of the eight HOD parameters.
+# Canonical specification of the nine HOD parameters.
 # Each entry: (model_name, sample_name, is_log, slope_name, offset_name)
 #   model_name  : key passed to Observables (linear mass for Mc/Mcut/Msat)
 #   sample_name : fixed-z sampling-space name (log10 for masses)
@@ -91,16 +117,62 @@ HOD_PARAM_SPEC = [
     ("a", "a", False, "d_a_dz", "C_a"),
     ("b", "b", False, "d_b_dz", "C_b"),
     ("sigma_UV", "sigma_UV", False, "d_sigmaUV_dz", "C_sigmaUV"),
+    ("dsigma_UV_dlogMh", "dsigma_UV_dlogMh", False,
+     "d_dsigmaUV_dlogMh_dz", "C_dsigmaUV_dlogMh"),
     ("Mcut", "logMcut", True, "d_Mcut_dz", "C_Mcut"),
     ("Msat", "logMsat", True, "d_Msat_dz", "C_Msat"),
     ("asat", "asat", False, "d_asat_dz", "C_asat"),
+    # sigma_UV at the two SIGMA_ANCHOR_LOGMH halo masses: used instead of
+    # sigma_UV and dsigma_UV_dlogMh with sigma_anchors=True (and converted
+    # to them, so they never reach the model); ignored otherwise.
+    ("sigma_UV_Mlo", "sigma_UV_Mlo", False, "d_sigmaUV_Mlo_dz",
+     "C_sigmaUV_Mlo"),
+    ("sigma_UV_Mhi", "sigma_UV_Mhi", False, "d_sigmaUV_Mhi_dz",
+     "C_sigmaUV_Mhi"),
 ]
 
 # Sampling names of the parameters sampled in log10 (the masses).
 _LOG_SAMPLE_NAMES = {spec[1] for spec in HOD_PARAM_SPEC if spec[2]}
 
+#: The two-mass form of the scatter (sigma_anchors=True), and the names it
+#: replaces.
+SIGMA_ANCHOR_NAMES = ("sigma_UV_Mlo", "sigma_UV_Mhi")
+SIGMA_LINE_NAMES = ("sigma_UV", "dsigma_UV_dlogMh")
+#: powerlaw mode with sigma_anchors: one redshift exponent shared by both
+#: anchors (the exponent of sigma_UV as a whole), in place of
+#: sigma_UV_Mlo_1 and sigma_UV_Mhi_1.
+SIGMA_SHARED_EXPONENT = "sigma_UV_1"
+
 # HOD parameter names understood by Observables / HODModel.update_parameters.
-MODEL_PARAM_NAMES = [spec[0] for spec in HOD_PARAM_SPEC]
+MODEL_PARAM_NAMES = [spec[0] for spec in HOD_PARAM_SPEC
+                     if spec[0] not in SIGMA_ANCHOR_NAMES]
+
+# Used when neither the parameters nor ``defaults`` give these (e.g. an
+# explicit ``defaults`` dict written before they existed): no mass
+# dependence.
+_FALLBACK_DEFAULTS = {"dsigma_UV_dlogMh": 0.0, "d_dsigmaUV_dlogMh_dz": 0.0,
+                      "C_dsigmaUV_dlogMh": 0.0}
+
+
+def sigma_line_from_anchors(sigma_lo, sigma_hi):
+    """``(sigma_UV, dsigma_UV_dlogMh)`` of the line through ``sigma_lo``
+    at ``10**SIGMA_ANCHOR_LOGMH[0]`` and ``sigma_hi`` at
+    ``10**SIGMA_ANCHOR_LOGMH[1]`` M_sun (``sigma_UV`` at the pivot,
+    ``SIGMA_LOGMH_PIVOT``). NaN for both if either anchor is not positive,
+    so :meth:`ModelParametrization.is_physical` rejects the point."""
+    if not (sigma_lo > 0 and sigma_hi > 0):
+        return math.nan, math.nan
+    m_lo, m_hi = SIGMA_ANCHOR_LOGMH
+    slope = (sigma_hi - sigma_lo) / (m_hi - m_lo)
+    return sigma_lo + slope * (SIGMA_LOGMH_PIVOT - m_lo), slope
+
+
+def sigma_line_at(model_params, log10_Mh):
+    """The (pre-softplus) scatter line of ``model_params`` at ``log10_Mh``,
+    ``sigma_UV + dsigma_UV_dlogMh * (log10_Mh - SIGMA_LOGMH_PIVOT)``; at the
+    anchor masses it returns the anchor values."""
+    return (model_params["sigma_UV"] + model_params.get("dsigma_UV_dlogMh", 0.0)
+            * (log10_Mh - SIGMA_LOGMH_PIVOT))
 
 
 def fixed_z_param_names():
@@ -109,7 +181,8 @@ def fixed_z_param_names():
 
 
 def evolution_param_names():
-    """Sampling-space parameter names for ``evolution`` mode (16 coefficients)."""
+    """Sampling-space parameter names for ``evolution`` mode (two
+    coefficients per HOD parameter)."""
     names = []
     for _, _, _, slope_name, offset_name in HOD_PARAM_SPEC:
         names.extend([slope_name, offset_name])
@@ -119,7 +192,7 @@ def evolution_param_names():
 def powerlaw_param_names():
     """Sampling-space names for ``powerlaw`` mode: ``<x>_0`` (value at the
     pivot redshift) and ``<x>_1`` (exponent of ``1 + z``) per HOD parameter,
-    with ``<x>`` the fixed-z sampling name (16 coefficients)."""
+    with ``<x>`` the fixed-z sampling name (two per HOD parameter)."""
     names = []
     for _, sample_name, _, _, _ in HOD_PARAM_SPEC:
         names.extend(_powerlaw_names(sample_name))
@@ -129,7 +202,7 @@ def powerlaw_param_names():
 def anchored_param_names():
     """Sampling-space names of the two-anchor form of ``powerlaw`` mode:
     ``<x>_zlo`` and ``<x>_zhi`` (the values at ``z_lo`` and ``z_hi``) per HOD
-    parameter (16 names)."""
+    parameter (two per HOD parameter)."""
     names = []
     for _, sample_name, _, _, _ in HOD_PARAM_SPEC:
         names.extend(_anchored_names(sample_name))
@@ -166,6 +239,9 @@ def default_fixed_z_values():
         "a": hp["a"],
         "b": hp["b"],
         "sigma_UV": hp["sigma_UV"],
+        "dsigma_UV_dlogMh": hp.get("dsigma_UV_dlogMh", 0.0),
+        "sigma_UV_Mlo": hp.get("sigma_UV_Mlo", hp["sigma_UV"]),
+        "sigma_UV_Mhi": hp.get("sigma_UV_Mhi", hp["sigma_UV"]),
         "logMcut": hp["Mcut"],
         "logMsat": hp["Msat"],
         "asat": hp["asat"],
@@ -213,17 +289,24 @@ class ModelParametrization:
         Anchor redshifts of the two-anchor form of ``"powerlaw"`` mode
         (``<x>_zlo`` = A(z_lo), ``<x>_zhi`` = A(z_hi)); required, with
         ``z_lo < z_hi``, when any parameter uses that form.
+    sigma_anchors : bool, optional
+        Give the mass-dependent scatter through its values at the two halo
+        masses ``config.SIGMA_ANCHOR_LOGMH`` (``sigma_UV_Mlo``,
+        ``sigma_UV_Mhi``, and their evolution coefficients) instead of
+        ``sigma_UV`` and ``dsigma_UV_dlogMh``, which may then not be
+        sampled. Default False (the anchor names are then rejected).
     """
 
     _VALID_MODES = ("fixed_z", "evolution", "powerlaw")
 
     def __init__(self, mode, parameter_set=None, use_linear=True, defaults=None,
-                 z_pivot=0.0, z_lo=None, z_hi=None):
+                 z_pivot=0.0, z_lo=None, z_hi=None, sigma_anchors=False):
         if mode not in self._VALID_MODES:
             raise ValueError(
                 f"mode must be one of {self._VALID_MODES}, got {mode!r}"
             )
         self.mode = mode
+        self.sigma_anchors = bool(sigma_anchors)
         self.use_linear = use_linear
         self.z_pivot = float(z_pivot)
         if (z_lo is None) != (z_hi is None):
@@ -263,6 +346,12 @@ class ModelParametrization:
         amp, exp = _powerlaw_names(sample_name)
         lo, hi = _anchored_names(sample_name)
         ratio = f"{sample_name}_ratio"
+        if self._shares_exponent(sample_name, available):
+            if has(exp):
+                raise ValueError(
+                    f"'{sample_name}' has its own exponent {exp} and the "
+                    f"shared {SIGMA_SHARED_EXPONENT}; give one")
+            exp = SIGMA_SHARED_EXPONENT
         if has(amp) != has(exp):
             raise ValueError(f"Power-law evolution of '{sample_name}' needs "
                              f"both {amp} and {exp}")
@@ -288,12 +377,37 @@ class ModelParametrization:
                 "and z_hi")
         return "pivot" if has(amp) else anchored
 
+    def _shares_exponent(self, sample_name, available):
+        """Whether anchor ``sample_name`` takes the shared exponent
+        :data:`SIGMA_SHARED_EXPONENT` (``sigma_anchors`` in ``powerlaw``
+        mode, with that name in ``available`` or ``defaults``)."""
+        return (self.sigma_anchors and self.mode == "powerlaw"
+                and sample_name in SIGMA_ANCHOR_NAMES
+                and (SIGMA_SHARED_EXPONENT in available
+                     or SIGMA_SHARED_EXPONENT in self.defaults))
+
+    def _active_spec(self):
+        """The HOD_PARAM_SPEC entries in use: the scatter either as
+        ``sigma_UV`` and its slope, or (``sigma_anchors``) as its values at
+        the two anchor masses."""
+        skip = SIGMA_LINE_NAMES if self.sigma_anchors else SIGMA_ANCHOR_NAMES
+        return [spec for spec in HOD_PARAM_SPEC if spec[1] not in skip]
+
+    @staticmethod
+    def _names_of(spec):
+        """Every sampling-space name of one HOD_PARAM_SPEC entry."""
+        _, sample, _, slope, offset = spec
+        return {sample, slope, offset, *_powerlaw_names(sample),
+                *_anchored_names(sample), f"{sample}_ratio"}
+
     def validate(self, parameter_set):
         """Reject unknown parameter names and unresolvable required names.
 
         Every name in ``parameter_set`` must be a recognised name for the mode
         (guards against typos), and every required name must be resolvable from
-        either the parameter set or ``defaults``.
+        either the parameter set or ``defaults``. Names of the inactive form
+        of the scatter (``sigma_UV_Mlo``/``_Mhi`` without ``sigma_anchors``,
+        ``sigma_UV``/``dsigma_UV_dlogMh`` with it) are rejected too.
         """
         recognised = set(self.required_names())
         unknown = [
@@ -305,16 +419,37 @@ class ModelParametrization:
                 f"{unknown}. Valid names: {sorted(recognised)}"
             )
         provided = {p.name for p in parameter_set.parameters}
+        active = self._active_spec()
+        inactive = set().union(*(self._names_of(s) for s in HOD_PARAM_SPEC
+                                 if s not in active))
+        if self.sigma_anchors and self.mode == "powerlaw":
+            inactive.discard(SIGMA_SHARED_EXPONENT)
+            if SIGMA_SHARED_EXPONENT in provided and not any(
+                    f"{a}_0" in provided or f"{a}_0" in self.defaults
+                    for a in SIGMA_ANCHOR_NAMES):
+                raise ValueError(
+                    f"{SIGMA_SHARED_EXPONENT} (the exponent shared by the "
+                    "sigma_UV anchors) needs sigma_UV_Mlo_0 and/or "
+                    "sigma_UV_Mhi_0")
+        clash = sorted(provided & inactive)
+        if clash:
+            raise ValueError(
+                f"{clash}: " + (
+                    "with sigma_anchors=True the scatter is given by "
+                    "sigma_UV_Mlo and sigma_UV_Mhi, not sigma_UV / "
+                    "dsigma_UV_dlogMh" if self.sigma_anchors else
+                    "sigma_UV_Mlo / sigma_UV_Mhi need sigma_anchors=True"))
         if self.mode == "powerlaw":
             needed = []
-            for _, sample_name, _, slope_name, offset_name in HOD_PARAM_SPEC:
+            for _, sample_name, _, slope_name, offset_name in active:
                 if self._powerlaw_form(sample_name, provided) is None:
                     needed += [slope_name, offset_name]
         else:
-            needed = recognised
+            needed = recognised - inactive
         unresolvable = [
             n for n in needed
             if n not in provided and n not in self.defaults
+            and n not in _FALLBACK_DEFAULTS
         ]
         if unresolvable:
             raise ValueError(
@@ -335,17 +470,23 @@ class ModelParametrization:
         Returns
         -------
         dict
-            ``{eps0, Mc, a, b, sigma_UV, Mcut, Msat, asat}`` with masses in
-            linear M_sun, ready to pass to :class:`~halogal.model.Observables`.
+            ``{eps0, Mc, a, b, sigma_UV, dsigma_UV_dlogMh, Mcut, Msat,
+            asat}`` with masses in linear M_sun, ready to pass to
+            :class:`~halogal.model.Observables`. With ``sigma_anchors``,
+            ``sigma_UV`` and ``dsigma_UV_dlogMh`` are those of the line
+            through the two anchor values at z (NaN if either is not
+            positive).
         """
         def lookup(name):
             if name in named_params:
                 return named_params[name]
-            return self.defaults[name]
+            if name in self.defaults:
+                return self.defaults[name]
+            return _FALLBACK_DEFAULTS[name]
 
         out = {}
         for model_name, sample_name, is_log, slope_name, offset_name in (
-            HOD_PARAM_SPEC
+            self._active_spec()
         ):
             form = (self._powerlaw_form(sample_name, named_params)
                     if self.mode == "powerlaw" else None)
@@ -371,6 +512,8 @@ class ModelParametrization:
                         val = math.nan
             elif form == "pivot":
                 amp_name, exp_name = _powerlaw_names(sample_name)
+                if self._shares_exponent(sample_name, named_params):
+                    exp_name = SIGMA_SHARED_EXPONENT
                 amp, exponent = lookup(amp_name), lookup(exp_name)
                 ratio = (1.0 + z) / (1.0 + self.z_pivot)
                 if is_log:   # log10 M = logM_0 + logM_1 * log10(ratio)
@@ -390,6 +533,10 @@ class ModelParametrization:
                 except OverflowError:  # absurd log-mass; rejected downstream
                     val = math.inf
             out[model_name] = val
+        if self.sigma_anchors:
+            out["sigma_UV"], out["dsigma_UV_dlogMh"] = sigma_line_from_anchors(
+                out.pop("sigma_UV_Mlo"), out.pop("sigma_UV_Mhi"))
+            out = {name: out[name] for name in MODEL_PARAM_NAMES}
         return out
 
     @staticmethod
@@ -403,7 +550,10 @@ class ModelParametrization:
         redshift range. A non-positive ``sigma_UV`` does not make the model
         fail: it flips the sign of the error-function argument in ``N_cen``
         and yields a finite but meaningless prediction, so the likelihood
-        rejects such points explicitly.
+        rejects such points explicitly. With a mass-dependent scatter
+        ``sigma_UV`` is its value at the pivot mass, which must be positive;
+        the slope ``dsigma_UV_dlogMh`` may take either sign (the model
+        makes the scatter tend to 0 where the linear law would cross it).
 
         Parameters
         ----------
@@ -427,5 +577,8 @@ class ModelParametrization:
             anchors = ("" if self.z_lo is None
                        else f", z_lo={self.z_lo:g}, z_hi={self.z_hi:g}")
             return (f"ModelParametrization(mode='powerlaw', "
-                    f"z_pivot={self.z_pivot:g}{anchors})")
-        return f"ModelParametrization(mode='{self.mode}')"
+                    f"z_pivot={self.z_pivot:g}{anchors}"
+                    + (", sigma_anchors=True" if self.sigma_anchors else "")
+                    + ")")
+        return (f"ModelParametrization(mode='{self.mode}'"
+                + (", sigma_anchors=True" if self.sigma_anchors else "") + ")")

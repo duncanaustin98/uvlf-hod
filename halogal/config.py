@@ -90,8 +90,14 @@ DEFAULT_HOD_PARAMS = {
     'logMc': 11.64,      # log10(Mc/Msun) - characteristic mass
     'a': 0.69,           # Low-mass slope (beta in paper)
     'b': 0.65,           # High-mass slope (gamma in paper)
-    'sigma_UV': 0.69,    # UV magnitude scatter
+    'sigma_UV': 0.69,    # UV magnitude scatter (at SIGMA_LOGMH_PIVOT if mass-dependent)
+    'dsigma_UV_dlogMh': 0.0,     # d sigma_UV / d log10 Mh (mag/dex); 0 = constant scatter
+    # sigma_UV at the two SIGMA_ANCHOR_LOGMH halo masses (inference
+    # reparametrization of sigma_UV + slope); equal = constant scatter
+    'sigma_UV_Mlo': 0.69,
+    'sigma_UV_Mhi': 0.69,
     'sigma_Mstar': 0.3,  # log10 stellar mass scatter (dex); placeholder, not fitted
+    'dsigma_Mstar_dlogMh': 0.0,  # d sigma_Mstar / d log10 Mh; 0 = constant scatter
     'Mcut': 9.57,        # log10(Mcut/Msun) - satellite cutoff
     'Msat': 12.65,       # log10(Msat/Msun) - satellite normalization
     'M_min': 9.0,
@@ -100,6 +106,23 @@ DEFAULT_HOD_PARAMS = {
     'ffb_delta': 0.15,   # Scatter about halo mass limit for FFB switch-on
     'eps_max_ffb': 1.0,  # Star formation efficiency in the FFB phase
 }
+
+# Halo-mass-dependent scatter of the central occupation: a linear law in
+# log halo mass,
+#   L(Mh) = sigma + dsigma_dlogMh * (log10(Mh / Msun) - SIGMA_LOGMH_PIVOT),
+# smoothed by a softplus so that it tends to 0 instead of crossing it:
+#   sigma(Mh) = w * ln(1 + exp(L / w)),   w = SIGMA_SOFTPLUS_WIDTH.
+# Where L >> w, sigma = L (to within w * exp(-L / w)); where L << 0, sigma
+# ~ w * exp(L / w) -> 0; the switch-over is a few w wide. ``sigma`` (e.g.
+# sigma_UV) is the scatter at Mh = 10**SIGMA_LOGMH_PIVOT (exactly so for
+# sigma >> w). Only applied when the slope is non-zero.
+SIGMA_LOGMH_PIVOT = 10.5
+SIGMA_SOFTPLUS_WIDTH = 0.05
+# Alternatively (halogal.inference, sigma_anchors=True) the line is given by
+# its values at two halo masses, sigma_UV_Mlo at 10**SIGMA_ANCHOR_LOGMH[0]
+# and sigma_UV_Mhi at 10**SIGMA_ANCHOR_LOGMH[1] Msun, and converted to
+# sigma_UV (at the pivot) and dsigma_UV_dlogMh before the model is called.
+SIGMA_ANCHOR_LOGMH = (9.5, 11.5)
 
 # Redshift evolution parameters (linear parametrization)
 # param(z) = d_param_dz * z + C_param
@@ -114,6 +137,14 @@ DEFAULT_REDSHIFT_EVOLUTION = {
     'C_b': 0.97,
     'd_sigmaUV_dz': -0.03,
     'C_sigmaUV': 0.74,
+    # Shuntov+25 scatter is mass-independent: zero halo-mass slope at all z
+    'd_dsigmaUV_dlogMh_dz': 0.0,
+    'C_dsigmaUV_dlogMh': 0.0,
+    # ... equivalently sigma_UV(z) at both anchor masses
+    'd_sigmaUV_Mlo_dz': -0.03,
+    'C_sigmaUV_Mlo': 0.74,
+    'd_sigmaUV_Mhi_dz': -0.03,
+    'C_sigmaUV_Mhi': 0.74,
     'd_Mcut_dz': 0.84,
     'C_Mcut': 5.06,
     'd_Msat_dz': 0.06,

@@ -334,15 +334,17 @@ class CrossCorrelation:
         The central occupation is an erf of width ``sigma_UV`` in magnitude.
         Translated to halo mass via dMUV/dlogM, a small ``sigma_UV`` can be
         narrower than one mass grid cell, in which case the mass integrals
-        alias against the grid and the results oscillate.
+        alias against the grid and the results oscillate. For a
+        mass-dependent scatter the narrowest kernel on the grid is checked.
         """
         muv = self.hod_model.MUV(self._Mh)
         dlog10m = np.diff(np.log10(self._m_h)).mean()
         dmuv_dlogm = np.abs(np.gradient(muv, np.log10(self._Mh))).max()
-        n_per_kernel = self.hod_model.sigma_UV / (dmuv_dlogm * dlog10m)
+        sigma = float(np.min(self.hod_model.scatter(self._Mh)))
+        n_per_kernel = sigma / (dmuv_dlogm * dlog10m)
         if n_per_kernel < 5:
             warnings.warn(
-                f"The sigma_UV={self.hod_model.sigma_UV:.2f} kernel spans only "
+                f"The sigma_UV={sigma:.2f} kernel spans only "
                 f"~{n_per_kernel:.1f} mass grid cells (dlog10m={dlog10m:.3f}). "
                 "Mass integrals will alias; rebuild the backbone with a "
                 "smaller dlog10m.",
@@ -516,7 +518,8 @@ class CrossCorrelation:
         """
         m = self.hod_model
         return (
-            m.z, m.eps0, m.Mc, m.a, m.b, m.sigma_UV, m.Mcut, m.Msat, m.asat,
+            m.z, m.eps0, m.Mc, m.a, m.b, m.sigma_UV,
+            getattr(m, "dsigma_UV_dlogMh", 0.0), m.Mcut, m.Msat, m.asat,
             m.dust, m.satellites, self.R_cs, self.R_sc, self.R_ss,
             self.sel1.faint, self.sel1.bright,
             self.sel2.faint, self.sel2.bright,

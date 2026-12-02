@@ -28,6 +28,37 @@
   - `config.EPOCHS_PAPER1_BETA_MUV`: EPOCHS Paper-1 fits of beta(M_UV=-19),
     dbeta/dM_UV and sigma_beta, each `A0 + A1 (z - 7)` over 6.5 < z < 13.5.
 - `tests/conftest.py` (shared fixtures) and `tests/test_dust.py`.
+- **Halo-mass-dependent scatter**: `sigma(Mh) = sigma + dsigma_dlogMh *
+  (log10 Mh - 10.5)` (`BaseHODModel.scatter`), via the new HOD parameter
+  `dsigma_UV_dlogMh` (`dsigma_Mstar_dlogMh` for `MstarHODModel`). The
+  scatter parameter (e.g. `sigma_UV`) is then the scatter at the pivot
+  `config.SIGMA_LOGMH_PIVOT` (log10 Mh = 10.5). The line is passed through a
+  softplus, `w ln(1 + exp(L / w))` with `w = config.SIGMA_SOFTPLUS_WIDTH`
+  (0.05), so the scatter tends smoothly to 0 instead of crossing it (no
+  floor). The slope defaults to 0, which gives
+  exactly the previous constant-scatter model.
+  - `halogal.inference`: `dsigma_UV_dlogMh` joins `HOD_PARAM_SPEC` (linear
+    coefficients `d_dsigmaUV_dlogMh_dz`, `C_dsigmaUV_dlogMh`, zero by
+    default, as Shuntov+25 fit a constant scatter), so the slope can be
+    sampled at fixed z or evolve with z in the `evolution` / `powerlaw`
+    modes (`dsigma_UV_dlogMh_0`, `dsigma_UV_dlogMh_1`).
+  - `examples/fit_uvlf.py --sigma-mh`: fits the slope too. With `--joint`,
+    `sigma_UV` and its slope both evolve with z. Runs go in `..._sigmaMh`
+    folders. Constant-scatter runs are unchanged and resume as before.
+  - `ModelParametrization(..., sigma_anchors=True)` /
+    `fit_uvlf.py --sigma-mh anchors`: the same line given instead by its
+    values at two halo masses, `sigma_UV_Mlo` (10^9.5 Msun) and
+    `sigma_UV_Mhi` (10^11.5 Msun; `config.SIGMA_ANCHOR_LOGMH`), each with
+    the flat prior of `sigma_UV` and, with `--joint`, its own redshift
+    evolution. They are converted to `sigma_UV` and `dsigma_UV_dlogMh`
+    before the model is called. In `powerlaw` mode the anchors can share
+    one exponent, `sigma_UV_1` (`sigma_UV_Mlo_0`, `sigma_UV_Mhi_0`,
+    `sigma_UV_1`), so the whole sigma_UV(Mh) scales with z and keeps its
+    shape; `fit_uvlf.py --joint --sigma-mh anchors` uses this
+    (`--no-evolve sigma_UV` for no evolution). Runs go in
+    `..._sigmaMh=anchors` folders.
+  - `tests/test_scatter.py` rewritten for this API (the committed version
+    targeted a callable `sigma_UV_linear` that was never implemented).
 - `satellites=False` on the HOD models (`UVHODModel`, `MstarHODModel` and
   the FFB variants): `N_sat = 0`, so the abundance, bias and halomod
   clustering are those of centrals only. It is a model parameter (in

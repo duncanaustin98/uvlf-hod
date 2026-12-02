@@ -637,7 +637,8 @@ class BaseHODModel(HMRModel):
     * :meth:`_selection_variable` -- mean M_UV, log10 Mstar, ... at fixed Mh
     * ``_selection_sign`` -- +1 to select above the threshold, -1 below
     * ``_sigma_name`` -- name of the scatter parameter (e.g. ``'sigma_UV'``),
-      which is also its ``DEFAULT_HOD_PARAMS`` key
+      which is also its ``DEFAULT_HOD_PARAMS`` key. Its halo-mass slope is
+      named ``'d<_sigma_name>_dlogMh'`` (e.g. ``'dsigma_UV_dlogMh'``).
     * ``_sigma_unit`` -- unit label of the scatter used in ``__str__``
 
     The central and satellite occupations, parameter updates and printing
@@ -651,8 +652,10 @@ class BaseHODModel(HMRModel):
         HMR parameters. Default from config.
     sigma : float, optional
         Scatter of the central occupation, stored as the attribute named by
-        ``_sigma_name``. Subclasses expose it under that name. Default from
-        config.
+        ``_sigma_name``. Subclasses expose it under that name. With a
+        non-zero ``sigma_slope`` it is the scatter at the pivot halo mass
+        ``10**SIGMA_LOGMH_PIVOT`` (``halogal.config``, 10**10.5 M_sun). Default
+        from config.
     Mcut : float, optional
         Satellite cutoff mass in M_sun. Default from config.
     Msat : float, optional
@@ -664,6 +667,12 @@ class BaseHODModel(HMRModel):
         the abundance (e.g. the UVLF), bias and clustering are those of
         centrals only, and ``Mcut``, ``Msat`` and ``asat`` have no effect.
         Default True.
+    sigma_slope : float, optional
+        Halo-mass slope of the scatter, d sigma / d log10 Mh, stored as the
+        attribute ``d<_sigma_name>_dlogMh``. The scatter is then
+        ``sigma + sigma_slope * (log10 Mh - SIGMA_LOGMH_PIVOT)``, softened to
+        tend to 0 instead of crossing it (see :meth:`scatter`). Default 0
+        (constant scatter).
     **kwargs
         Extra HMR arguments (e.g. ``dust`` for :class:`UVHMRModel`).
 
@@ -685,7 +694,7 @@ class BaseHODModel(HMRModel):
 
     def __init__(self, z, eps0=None, Mc=None, a=None, b=None,
         sigma=None, Mcut=None, Msat=None, asat=None, satellites=True,
-        **kwargs):
+        sigma_slope=None, **kwargs):
         from .config import DEFAULT_HOD_PARAMS
 
         super().__init__(z, eps0=eps0, Mc=Mc, a=a, b=b, **kwargs)
@@ -694,6 +703,10 @@ class BaseHODModel(HMRModel):
         setattr(self, self._sigma_name,
                 sigma if sigma is not None
                 else DEFAULT_HOD_PARAMS[self._sigma_name])
+        slope_name = self._sigma_slope_name()
+        setattr(self, slope_name,
+                sigma_slope if sigma_slope is not None
+                else DEFAULT_HOD_PARAMS.get(slope_name, 0.0))
         self.Mcut = Mcut if Mcut is not None else 10**DEFAULT_HOD_PARAMS['Mcut']
         self.Msat = Msat if Msat is not None else 10**DEFAULT_HOD_PARAMS['Msat']
         self.asat = asat if asat is not None else DEFAULT_HOD_PARAMS['asat']
@@ -701,13 +714,67 @@ class BaseHODModel(HMRModel):
     @classmethod
     def param_names(cls):
         """Names of all parameters accepted by :meth:`update_parameters`."""
-        return super().param_names() + (cls._sigma_name, *cls._SAT_PARAMS,
-                                        'satellites')
+        return super().param_names() + (cls._sigma_name,
+                                        cls._sigma_slope_name(),
+                                        *cls._SAT_PARAMS, 'satellites')
+
+    @classmethod
+    def _sigma_slope_name(cls):
+        """Name of the halo-mass slope of the scatter, e.g.
+        ``'dsigma_UV_dlogMh'``."""
+        return f"d{cls._sigma_name}_dlogMh"
 
     @property
     def _sigma(self):
-        """Value of the scatter parameter, whatever the subclass calls it."""
+        """Value of the scatter parameter, whatever the subclass calls it
+        (the scatter at the pivot mass if it depends on halo mass)."""
         return getattr(self, self._sigma_name)
+
+    @property
+    def _sigma_slope(self):
+        """Halo-mass slope of the scatter, d sigma / d log10 Mh."""
+        return getattr(self, self._sigma_slope_name())
+
+    def scatter(self, Mh):
+        """Scatter of the selection variable at fixed halo mass.
+
+        A linear law in log halo mass,
+        ``L(Mh) = sigma + slope * (log10(Mh / M_sun) - SIGMA_LOGMH_PIVOT)``,
+        with ``sigma`` the scatter parameter (e.g. ``sigma_UV``) and
+        ``slope`` its halo-mass slope (e.g. ``dsigma_UV_dlogMh``), passed
+        through a softplus of width ``w = SIGMA_SOFTPLUS_WIDTH``
+        (``halogal.config``, 0.05)::
+
+            sigma(Mh) = w * ln(1 + exp(L(Mh) / w))
+
+        so it follows the line where ``L >> w``, bends over smoothly where
+        the line approaches zero, and tends to 0 (as ``w * exp(L / w)``)
+        where the line is negative, instead of crossing zero. There is no
+        floor. With a zero slope (the default) it is the constant ``sigma``
+        (returned as a scalar, exactly as before mass-dependent scatter
+        existed).
+
+        Parameters
+        ----------
+        Mh : float or array_like
+            Halo mass in M_sun
+
+        Returns
+        -------
+        sigma : float or ndarray
+            Scatter, in the units of the selection variable
+        """
+        slope = self._sigma_slope
+        if not slope:
+            return self._sigma
+        from .config import SIGMA_LOGMH_PIVOT, SIGMA_SOFTPLUS_WIDTH as w
+        dlogm = np.log10(np.asarray(Mh, dtype=float)) - SIGMA_LOGMH_PIVOT
+        line = self._sigma + slope * dlogm
+        # logaddexp(0, t) = ln(1 + e^t) without overflow. The smallest
+        # positive float is not a physical floor: it only stops N_cen
+        # dividing 0 by 0 if e^(L/w) underflows (L < -37 mag).
+        return np.maximum(w * np.logaddexp(0.0, line / w),
+                          np.finfo(float).tiny)
 
     @abstractmethod
     def _selection_variable(self, Mh):
@@ -755,10 +822,11 @@ class BaseHODModel(HMRModel):
         Fraction of haloes of mass Mh whose central passes ``thresh``,
         assuming Gaussian scatter in the selection variable::
 
-            N_cen = 0.5 * [1 + erf(s * (x(Mh) - thresh) / (sqrt(2) sigma))]
+            N_cen = 0.5 * [1 + erf(s * (x(Mh) - thresh) / (sqrt(2) sigma(Mh)))]
 
         with ``x`` = :meth:`_selection_variable`, ``s`` =
-        ``_selection_sign`` and ``sigma`` the model's scatter parameter.
+        ``_selection_sign`` and ``sigma(Mh)`` = :meth:`scatter`, the model's
+        scatter parameter (constant unless its halo-mass slope is non-zero).
 
         Parameters
         ----------
@@ -774,7 +842,7 @@ class BaseHODModel(HMRModel):
         """
         x_mean = self._cached_selection_variable(Mh)
         return 0.5 * (1 + erf(self._selection_sign * (x_mean - thresh) /
-                              (np.sqrt(2) * self._sigma)))
+                              (np.sqrt(2) * self.scatter(Mh))))
 
     def Nsat(self, Mh, thresh):
         """Satellite galaxy occupation function.
@@ -831,20 +899,23 @@ class BaseHODModel(HMRModel):
         Parameters
         ----------
         **kwargs : dict
-            HMR parameters plus the scatter parameter, Mcut, Msat, asat and
-            satellites.
+            HMR parameters plus the scatter parameter, its halo-mass slope,
+            Mcut, Msat, asat and satellites.
         """
         super().update_parameters(**kwargs)
-        for name in (self._sigma_name, *self._SAT_PARAMS):
+        for name in (self._sigma_name, self._sigma_slope_name(),
+                     *self._SAT_PARAMS):
             if name in kwargs:
                 setattr(self, name, kwargs[name])
         if 'satellites' in kwargs:
             self.satellites = bool(kwargs['satellites'])
 
     def __repr__(self):
+        slope = (f", {self._sigma_slope_name()}={self._sigma_slope:.3g}"
+                 if self._sigma_slope else "")
         return (f"{type(self).__name__}(z={self.z}, eps0={self.eps0:.3f}, "
                 f"Mc={self.Mc:.2e}, a={self.a:.2f}, b={self.b:.2f}, "
-                f"{self._sigma_name}={self._sigma:.2f})")
+                f"{self._sigma_name}={self._sigma:.2f}{slope})")
 
     def __str__(self):
         s = f"{type(self).__name__} at z={self.z}\n"
@@ -856,6 +927,11 @@ class BaseHODModel(HMRModel):
         s += f"  b = {self.b:.2f}\n"
         s += "\nHOD Parameters:\n"
         s += f"  {self._sigma_name} = {self._sigma:.2f} {self._sigma_unit}\n"
+        if self._sigma_slope:
+            from .config import SIGMA_LOGMH_PIVOT
+            s += (f"  {self._sigma_slope_name()} = {self._sigma_slope:.3g} "
+                  f"{self._sigma_unit}/dex (scatter given at "
+                  f"log10 Mh = {SIGMA_LOGMH_PIVOT:g})\n")
         s += f"  Mcut = {self.Mcut:.2e} M_sun\n"
         s += f"  Msat = {self.Msat:.2e} M_sun\n"
         s += f"  asat = {self.asat:.2f}\n"
@@ -883,9 +959,14 @@ class UVHODModel(BaseHODModel, UVHMRModel):
     eps0, Mc, a, b : float, optional
         UVHMR parameters. Default from config.
     sigma_UV : float, optional
-        Scatter in M_UV at fixed halo mass, in mag. Default from config.
+        Scatter in M_UV at fixed halo mass, in mag (at Mh = 10**10.5 M_sun if
+        ``dsigma_UV_dlogMh`` is non-zero). Default from config.
     Mcut, Msat, asat : float, optional
         Satellite parameters. Default from config.
+    dsigma_UV_dlogMh : float, optional
+        Halo-mass slope of the scatter, in mag/dex:
+        ``sigma_UV(Mh) = sigma_UV + dsigma_UV_dlogMh * log10(Mh / 10**10.5)``
+        (see :meth:`~BaseHODModel.scatter`). Default 0 (constant scatter).
     dust : DustModel or None, optional
         Dust attenuation model (see :class:`UVHMRModel`). Default
         :data:`~halogal.dust.DEFAULT_DUST`; ``None`` for no dust.
@@ -894,12 +975,14 @@ class UVHODModel(BaseHODModel, UVHMRModel):
 
     Attributes
     ----------
-    sigma_UV, Mcut, Msat, asat : float
+    sigma_UV, dsigma_UV_dlogMh, Mcut, Msat, asat : float
         HOD parameters
 
     Examples
     --------
     >>> model = UVHODModel(z=6.0, sigma_UV=0.5)
+    >>> # scatter falling by 0.2 mag per dex in halo mass
+    >>> model = UVHODModel(z=6.0, sigma_UV=0.5, dsigma_UV_dlogMh=-0.2)
     >>> Mh = np.logspace(10, 13, 100)
     >>> N_cen = model.Ncen(Mh, -19.0)   # M_UV < -19
     >>> N_sat = model.Nsat(Mh, -19.0)
@@ -911,8 +994,10 @@ class UVHODModel(BaseHODModel, UVHMRModel):
 
     def __init__(self, z, eps0=None, Mc=None, a=None, b=None,
                  sigma_UV=None, Mcut=None, Msat=None, asat=None,
-                 dust=DEFAULT_DUST, add_dust=None, **kwargs):
+                 dust=DEFAULT_DUST, add_dust=None, dsigma_UV_dlogMh=None,
+                 **kwargs):
         super().__init__(z, eps0, Mc, a, b, sigma_UV, Mcut, Msat, asat,
+                         sigma_slope=dsigma_UV_dlogMh,
                          dust=dust, add_dust=add_dust, **kwargs)
 
     def _selection_variable(self, Mh):
@@ -936,10 +1021,13 @@ class MstarHODModel(BaseHODModel, SHMRModel):
         Default from config.
     Mcut, Msat, asat : float, optional
         Satellite parameters. Default from config.
+    dsigma_Mstar_dlogMh : float, optional
+        Halo-mass slope of the scatter, in dex per dex of halo mass (see
+        :meth:`~BaseHODModel.scatter`). Default 0 (constant scatter).
 
     Attributes
     ----------
-    sigma_Mstar, Mcut, Msat, asat : float
+    sigma_Mstar, dsigma_Mstar_dlogMh, Mcut, Msat, asat : float
         HOD parameters
 
     Examples
@@ -954,9 +1042,10 @@ class MstarHODModel(BaseHODModel, SHMRModel):
     _selection_sign = +1    # log10(Mstar) > thresh (more massive than)
 
     def __init__(self, z, eps0=None, Mc=None, a=None, b=None,
-                 sigma_Mstar=None, Mcut=None, Msat=None, asat=None, **kwargs):
+                 sigma_Mstar=None, Mcut=None, Msat=None, asat=None,
+                 dsigma_Mstar_dlogMh=None, **kwargs):
         super().__init__(z, eps0, Mc, a, b, sigma_Mstar, Mcut, Msat, asat,
-                         **kwargs)
+                         sigma_slope=dsigma_Mstar_dlogMh, **kwargs)
 
     def _selection_variable(self, Mh):
         return np.log10(self.Mstar(Mh))
