@@ -65,7 +65,11 @@
   (`--Mc-evolution anchored`). `--Mc-evolution pivot` restores the earlier
   (`logMc_0`, `logMc_1`) form. The params-vs-z plot now quotes the right
   exponent for a mass given at two redshifts.
-- `examples/run_joint_dynesty_models.sh`: runs 43 joint dynesty fits
+- `fit_uvlf.py`: the default prior on `logMc` is now Gaussian,
+  `Normal(11.5, 0.5)` (on each of `logMc_zlo`, `logMc_zhi` in joint fits).
+  `--logMc-prior LO HI` gives a flat prior instead (`8 14` for the earlier
+  default).
+- `examples/shell_scripts/run_joint_dynesty_models.sh`: runs 43 joint dynesty fits
   (evolving or constant eps0, Mc, a, b and sigma_UV forms) in the container.
 - `satellites=False` on the HOD models (`UVHODModel`, `MstarHODModel` and
   the FFB variants): `N_sat = 0`, so the abundance, bias and halomod

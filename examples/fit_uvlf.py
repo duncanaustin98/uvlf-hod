@@ -284,7 +284,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "examples"))
 
 from halogal.inference import (  # noqa: E402
-    Parameter, ParameterSet, Uniform,
+    Parameter, ParameterSet, Uniform, Normal,
     ModelParametrization, Dataset, GaussianLikelihood, EmceeSampler,
     DynestySampler,
 )
@@ -301,14 +301,17 @@ from austin26_data import (  # noqa: E402
     BIN_WIDTH, DATA_FILE, REDSHIFTS, ZBIN_EDGES, load_austin26_uvlf)
 
 
-# Free parameters (sampling space) and their flat priors.
-# Flat priors for every parameter, used whenever it is free. Those fixed by
+# Free parameters (sampling space) and their priors.
+# Flat priors for every parameter but logMc, used whenever it is free. Those fixed by
 # default (FIXED_SHUNTOV) are only sampled when freed with ``--free``; their
 # ranges are wide and cover the Shuntov+25 values at all EPOCHS-v2 redshifts
 # (b 0.22-0.55, logMcut 10.9-15.6, logMsat 12.8-13.1, asat 0.84-1.06).
-# logMc was Uniform(10, 14) until 2026-11-29, when the posteriors piled up
-# against its lower edge; runs made with it record that prior in their
-# settings, so resume or rebuild them with --logMc-prior 10 14.
+# logMc has a Gaussian prior, Normal(11.5, 0.5), since 2026-12-02 (in joint
+# fits on each of logMc_zlo and logMc_zhi, or on logMc_0). Before that it
+# was flat: Uniform(10, 14) until 2026-11-29, when the posteriors piled up
+# against its lower edge, then Uniform(8, 14). Runs record their priors in
+# their settings, so resume or rebuild them with --logMc-prior 8 14 (or
+# 10 14), which gives the flat prior.
 #
 # SFE slopes, eps ~ Mh^a below Mc and ~ Mh^-b above (physical bounds; both
 # were Uniform(0, 2) until 2026-11-30, and runs made with that prior record
@@ -332,7 +335,7 @@ SLOPE_MIN = 0.01
 SLOPE_B_MAX = 1.14
 PRIORS = {
     "eps0": Uniform(1e-6, 100.0),
-    "logMc": Uniform(8.0, 14.0),
+    "logMc": Normal(11.5, 0.5),
     "a": Uniform(SLOPE_MIN, 1.5),
     "b": Uniform(SLOPE_MIN, SLOPE_B_MAX),
     "sigma_UV": Uniform(1e-3, 10.0),
@@ -795,7 +798,8 @@ def shuntov_method(source):
 
 
 def param_priors(args=None):
-    """:data:`PRIORS`, with ``--logMc-prior LO HI`` applied if given."""
+    """:data:`PRIORS`, with ``--logMc-prior LO HI`` (a flat prior in
+    place of the default Gaussian) applied if given."""
     priors = dict(PRIORS)
     lims = getattr(args, "logMc_prior", None)
     if lims is not None:
@@ -3082,10 +3086,12 @@ def parse_args():
                          "before 2026-12-02)")
     ap.add_argument("--logMc-prior", dest="logMc_prior", type=float,
                     nargs=2, default=None, metavar=("LO", "HI"),
-                    help="flat prior of log10(Mc/Msun) (of its value at z_p "
-                         "for --joint; default Uniform(8, 14)). Part of the "
-                         "run settings: runs made with the earlier default "
-                         "need --logMc-prior 10 14 to resume")
+                    help="flat prior Uniform(LO, HI) on log10(Mc/Msun) in "
+                         "place of the default Gaussian Normal(11.5, 0.5) "
+                         "(for --joint on each of logMc_zlo, logMc_zhi or on "
+                         "logMc_0). Part of the run settings: runs made "
+                         "before 2026-12-02 need --logMc-prior 8 14 (or, "
+                         "before 2026-11-29, 10 14) to resume")
     ap.add_argument("--no-evolve", action="append", default=[],
                     metavar="NAME",
                     help="--joint: keep free parameter NAME constant in z "
