@@ -67,7 +67,22 @@ i.e. the anchors are sampled at z_p (``sigma_UV_Mlo_0``, ``sigma_UV_Mhi_0``,
 each with the sigma_UV prior) and share one exponent ``sigma_UV_1``
 (EXPONENT_PRIOR), so the line keeps its shape and only its normalisation
 evolves. ``--no-evolve sigma_UV`` makes it constant in z. These runs go in
-``..._sigmaMh=anchors`` folders.
+``..._sigmaMh=anchors`` folders. A flat prior on the anchors at z_p does not
+bound sigma_UV at other z; ``--sigma-evolution anchored`` instead gives each
+anchor through its values at the lowest and highest fitted z
+(``sigma_UV_Mlo_zlo``, ``sigma_UV_Mlo_zhi``, ``sigma_UV_Mhi_zlo``,
+``sigma_UV_Mhi_zhi``, each with the sigma_UV prior; folders
+``..._anchored=...+sigma_UV_Mlo+sigma_UV_Mhi``), a power law in z through
+them as for a, so sigma_UV(Mh, z) stays inside the prior for every
+10^9.5 <= Mh <= 10^11.5 Msun and z_lo <= z <= z_hi.
+
+``--sigma-prior LO HI`` replaces the Uniform(1e-3, 10) prior of every
+scatter value (sigma_UV, or the anchors) with Uniform(LO, HI), e.g. a
+literature range sigma_UV in [0, 1.5] with ``--sigma-prior 1e-3 1.5``
+(folders ``..._sigmaPrior=0.001-1.5``):
+
+    python examples/fit_uvlf.py --z all --joint --sigma-mh anchors \\
+        --sigma-evolution anchored --sigma-prior 1e-3 1.5
 
     python examples/fit_uvlf.py --z 7 --sigma-mh                   # sigma(Mh)
     python examples/fit_uvlf.py --z all --joint --sigma-mh         # sigma(Mh, z)
@@ -260,7 +275,11 @@ and its error. A finished run also writes ``nested_results.pkl`` (dynesty
 Results), ``posterior.npz`` (equal-weight samples and ln Z, readable without
 dynesty), the usual plots from the equal-weight posterior, and
 ``nested_run.pdf`` (dynesty's run plot) instead of ``convergence.pdf``. An
-interrupted run writes no fit or plots (it has no posterior yet).
+interrupted run (Ctrl-C, ``kill``) still writes the fit and plots, as emcee
+does, from the provisional posterior at its last checkpoint (live points
+added to the dead points, as dynesty does when a run stops); the corner plot
+is marked INTERRUPTED with the remaining dlogz, and no posterior.npz or
+nested_results.pkl is written until the run finishes.
 
 Every fit discards burn-in and thins as galfind's ``MCMC_Fitter`` does: with
 tau the largest autocorrelation time (N/50 if emcee cannot yet estimate it
@@ -402,6 +421,9 @@ class FixedSpec(dict):
     """
     satellites = True
     sigma_mh = None
+    # (LO, HI) of a --sigma-prior flat prior on the scatter values, or None
+    # for the default PRIORS (only used for the folder label)
+    sigma_prior = None
 
 
 def fit_names(spec):
@@ -413,7 +435,8 @@ def fit_names(spec):
     return [n for n in names if n not in unused]
 
 
-def fixed_spec(fix_args=(), free_args=(), satellites=False, sigma_mh=None):
+def fixed_spec(fix_args=(), free_args=(), satellites=False, sigma_mh=None,
+               sigma_prior=None):
     """Fixed parameters as ``{name: value or None}``, None = Shuntov+25 at z.
 
     Starts from :data:`FIXED_SHUNTOV`. Each item of ``fix_args`` is ``NAME``
@@ -425,6 +448,9 @@ def fixed_spec(fix_args=(), free_args=(), satellites=False, sigma_mh=None):
     parameters not used by ``sigma_mh`` (None: constant sigma_UV, the
     default; ``"slope"``; ``"anchors"``) are left out likewise
     (:func:`sigma_unused`); those used are free unless in ``fix_args``.
+    ``sigma_prior`` (``--sigma-prior LO HI``) is recorded on the spec for
+    the folder label (:func:`fixed_label`); the prior itself is set by
+    :func:`param_priors`.
     """
     valid = [spec[1] for spec in HOD_PARAM_SPEC]
     spec = {n: None for n in FIXED_SHUNTOV}
@@ -480,6 +506,7 @@ def fixed_spec(fix_args=(), free_args=(), satellites=False, sigma_mh=None):
     out = FixedSpec((n, v) for n, v in out.items() if n not in unused)
     out.satellites = satellites_on
     out.sigma_mh = sigma_mh
+    out.sigma_prior = None if sigma_prior is None else tuple(sigma_prior)
     return out
 
 
@@ -495,17 +522,21 @@ def fixed_label(spec, source="evo", dust=None):
     mass-dependent sigma_UV (``--sigma-mh``; ``_sigmaMh=anchors`` for
     ``--sigma-mh anchors``). With nothing fixed it is
     ``all_free[_dust=<dust>][_nosat][_sigmaMh...]``: no Shuntov+25 values are
-    used, so the source is left out.
+    used, so the source is left out. A ``--sigma-prior LO HI`` adds
+    ``_sigmaPrior=<LO>-<HI>``.
     """
     if spec:
         base = "fixed=" + "+".join(spec) + f"_shuntov25_{source}"
     else:
         base = "all_free"
+    sigma_prior = getattr(spec, "sigma_prior", None)
     return (base
             + ("" if dust is None else f"_dust={dust}")
             + ("" if getattr(spec, "satellites", True) else "_nosat")
             + {None: "", "slope": "_sigmaMh", "anchors": "_sigmaMh=anchors"}[
-                getattr(spec, "sigma_mh", None)])
+                getattr(spec, "sigma_mh", None)]
+            + ("" if sigma_prior is None else
+               f"_sigmaPrior={sigma_prior[0]:g}-{sigma_prior[1]:g}"))
 
 
 def _prior_record(prior):
@@ -799,11 +830,18 @@ def shuntov_method(source):
 
 def param_priors(args=None):
     """:data:`PRIORS`, with ``--logMc-prior LO HI`` (a flat prior in
-    place of the default Gaussian) applied if given."""
+    place of the default Gaussian) and ``--sigma-prior LO HI`` (a flat prior
+    on every scatter value: sigma_UV, or the anchors sigma_UV_Mlo and
+    sigma_UV_Mhi -- in joint fits on each of their values at z_p, or at z_lo
+    and z_hi) applied if given."""
     priors = dict(PRIORS)
     lims = getattr(args, "logMc_prior", None)
     if lims is not None:
         priors["logMc"] = Uniform(*lims)
+    lims = getattr(args, "sigma_prior", None)
+    if lims is not None:
+        for name in ("sigma_UV", *SIGMA_ANCHORS):
+            priors[name] = Uniform(*lims)
     return priors
 
 
@@ -893,7 +931,10 @@ def plot_corner(result, truths, path, header, fixed_txt=""):
             rf"nested sampling: $N_{{\rm live}}$ = {ex['nlive']}, "
             f"{n_steps} iterations\n"
             rf"$\ln Z$ = {result.log_evidence:.2f} $\pm$ "
-            f"{result.log_evidence_err:.2f}, ESS = {ex['ess']:.0f}")
+            f"{result.log_evidence_err:.2f}, ESS = {ex['ess']:.0f}"
+            + ("\nINTERRUPTED: provisional posterior,\n"
+               rf"remaining $\Delta\ln Z$ = {ex['dlogz_remaining']:.2g}"
+               if "dlogz_remaining" in ex else ""))
     else:
         # The emcee tau estimate itself (no N/50 fallback, which would make
         # this ratio identically 1): convergence needs N_steps/(50 tau_max) > 1.
@@ -2136,6 +2177,16 @@ SLOPE_EVOLUTION_CHOICES = ("ratio", "anchored", "pivot")
 # ``logMc_1``, the form of runs before 2026-12-02.
 ANCHORED_MASSES = ("logMc",)
 MC_EVOLUTION_CHOICES = ("anchored", "pivot")
+# With --sigma-mh anchors the two sigma_UV anchors by default (--sigma-evolution
+# shared) are given at z_p and share one exponent, sigma_UV_1, so a flat
+# prior on them bounds sigma_UV only at z_p. --sigma-evolution anchored gives
+# each through its values at z_lo and z_hi (sigma_UV_Mlo_zlo, sigma_UV_Mlo_zhi,
+# sigma_UV_Mhi_zlo, sigma_UV_Mhi_zhi), each with the sigma_UV prior: each
+# anchor is then monotonic in z between its two values, and the line between
+# the anchors is too in log10 Mh, so sigma_UV(Mh, z) stays inside the prior
+# (e.g. --sigma-prior 1e-3 1.5) over the whole box SIGMA_ANCHOR_LOGMH x
+# [z_lo, z_hi]. Its mass slope then evolves with z too.
+SIGMA_EVOLUTION_CHOICES = ("shared", "anchored")
 JOINT_DIR = "joint_powerlaw"   # subfolder of output_root() for joint fits
 JOINT_PLOT_KINDS = ("uvlf_residuals", "sfe_mhalo", "muv_mhalo", "galaxy_bias")
 
@@ -2197,7 +2248,8 @@ def shuntov_powerlaw(source, zs, z_pivot):
 
 def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
                            exponent_prior=None, priors=None,
-                           slope_evolution="ratio", mc_evolution="anchored"):
+                           slope_evolution="ratio", mc_evolution="anchored",
+                           sigma_evolution="shared"):
     """ParameterSet of a joint power-law fit, and the role of each name.
 
     Free parameters (not in ``spec``): ``<x>_0`` with prior ``priors[x]``
@@ -2205,7 +2257,10 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
     ``<x>_1`` with EXPONENT_PRIOR (fixed at 0 if in ``no_evolve``); with
     ``--sigma-mh anchors`` the free sigma_UV anchors get only ``<x>_0`` and
     share the one exponent ``sigma_UV_1`` (fixed at 0 if ``sigma_UV`` is in
-    ``no_evolve``). Free
+    ``no_evolve``), or, with ``sigma_evolution="anchored"``
+    (``--sigma-evolution anchored``), are each given through their values at
+    min(zs) and max(zs), ``<x>_zlo`` and ``<x>_zhi``, both with prior
+    ``priors[x]`` (no exponent). Free
     SFE slopes that evolve are instead given through their values at
     min(zs) and max(zs) (see :func:`slope_form`): ``<x>_zlo`` and
     ``<x>_zhi``, both with prior ``priors[x]`` (anchored), or ``<x>_zlo``,
@@ -2222,8 +2277,12 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
     linear = shuntov_linear_coeffs(source)
     params, roles = [], {}
     # --sigma-mh anchors: the free anchors get only their value at z_p and
-    # share the exponent of sigma_UV as a whole (added after the loop)
-    shared = getattr(spec, "sigma_mh", None) == "anchors"
+    # share the exponent of sigma_UV as a whole (added after the loop), or
+    # with --sigma-evolution anchored each is given at z_lo and z_hi
+    anchors_mode = getattr(spec, "sigma_mh", None) == "anchors"
+    sigma_z_anchored = (anchors_mode and sigma_evolution == "anchored"
+                        and "sigma_UV" not in no_evolve)
+    shared = anchors_mode and not sigma_z_anchored
     shared_used = False
     exp_prior = EXPONENT_PRIOR if exponent_prior is None else exponent_prior
     for _, sample, _, slope, offset in HOD_PARAM_SPEC:
@@ -2241,7 +2300,9 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
                 roles[name] = (sample, method)
             continue
         amp_prior = (PRIORS if priors is None else priors)[sample]
-        form = slope_form(sample, slope_evolution, no_evolve, mc_evolution)
+        form = ("anchored" if sigma_z_anchored and sample in SIGMA_ANCHORS
+                else slope_form(sample, slope_evolution, no_evolve,
+                                mc_evolution))
         if form is not None:
             second = (f"{sample}_zhi", amp_prior) if form == "anchored" \
                 else (f"{sample}_ratio", RATIO_PRIOR)
@@ -2740,7 +2801,8 @@ def run_joint(args):
     [_const=..]/z=<z1>+<z2>+...[_n]/``.
     """
     zs = args.redshifts
-    spec = fixed_spec(args.fix, args.free, args.satellites, args.sigma_mh)
+    spec = fixed_spec(args.fix, args.free, args.satellites, args.sigma_mh,
+                      args.sigma_prior)
     evolving = [n for n in fit_names(spec) if n not in spec and n in PRIORS]
     if spec.sigma_mh == "anchors":   # one exponent for the whole sigma_UV
         evolving = [n for n in evolving if n not in SIGMA_ANCHORS] + (
@@ -2775,7 +2837,8 @@ def run_joint(args):
         spec, args.shuntov, zs, args.z_pivot, args.no_evolve,
         exponent_prior=exponent_prior(args), priors=param_priors(args),
         slope_evolution=args.slope_evolution,
-        mc_evolution=args.mc_evolution)
+        mc_evolution=args.mc_evolution,
+        sigma_evolution=args.sigma_evolution)
     anchored, ratios = anchored_names(params), ratio_names(params)
     print("Exponent prior (each evolving parameter"
           + (f" but {', '.join(anchored + ratios)}" if anchored + ratios
@@ -2874,8 +2937,9 @@ def mark_converged(path, n):
 
 
 def _sigterm_to_keyboardinterrupt():
-    """Make ``kill <pid>`` (SIGTERM, also sent by SLURM at walltime) behave
-    like Ctrl-C in this process, so the fit and plots are still written.
+    """Make ``kill <pid>`` (SIGTERM, also sent by SLURM at walltime) and a
+    closed terminal (SIGHUP, unless ignored as under ``nohup``) behave like
+    Ctrl-C in this process, so the fit and plots are still written.
 
     Pool workers forked later inherit the handler; there it restores the
     default and re-raises, so ``Pool.terminate()`` still kills them.
@@ -2893,6 +2957,10 @@ def _sigterm_to_keyboardinterrupt():
         raise KeyboardInterrupt(f"signal {signum}")
 
     signal.signal(signal.SIGTERM, handler)
+    # A closed terminal / dropped remote session (SIGHUP) likewise, unless
+    # it is ignored (started under nohup), so nohup runs survive logout.
+    if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
+        signal.signal(signal.SIGHUP, handler)
 
 
 def parse_muv_max(text):
@@ -3092,6 +3160,23 @@ def parse_args():
                          "logMc_0). Part of the run settings: runs made "
                          "before 2026-12-02 need --logMc-prior 8 14 (or, "
                          "before 2026-11-29, 10 14) to resume")
+    ap.add_argument("--sigma-evolution", choices=SIGMA_EVOLUTION_CHOICES,
+                    default=None,
+                    help="--joint --sigma-mh anchors: how the two sigma_UV "
+                         "anchors evolve. 'shared' (default): each at z_p, "
+                         "with one exponent sigma_UV_1 for the whole line; "
+                         "'anchored': each at the lowest and highest fitted "
+                         "z (sigma_UV_Mlo_zlo, _zhi, sigma_UV_Mhi_zlo, _zhi, "
+                         "each with the sigma_UV prior), so sigma_UV stays "
+                         "inside its prior at every z and Mh between the "
+                         "anchors")
+    ap.add_argument("--sigma-prior", dest="sigma_prior", type=float,
+                    nargs=2, default=None, metavar=("LO", "HI"),
+                    help="flat prior Uniform(LO, HI) on every scatter value "
+                         "(sigma_UV, or the sigma_UV anchors; in joint fits "
+                         "on each value at z_p, z_lo or z_hi) in place of "
+                         "Uniform(1e-3, 10), e.g. --sigma-prior 1e-3 1.5. "
+                         "Adds _sigmaPrior=LO-HI to the folder name")
     ap.add_argument("--no-evolve", action="append", default=[],
                     metavar="NAME",
                     help="--joint: keep free parameter NAME constant in z "
@@ -3140,6 +3225,19 @@ def parse_args():
     if args.logMc_prior is not None and not (
             args.logMc_prior[0] < args.logMc_prior[1]):
         ap.error("--logMc-prior LO HI needs LO < HI")
+    if args.sigma_evolution is not None:
+        if not (args.joint and args.sigma_mh == "anchors"):
+            ap.error("--sigma-evolution only applies to --joint fits with "
+                     "--sigma-mh anchors")
+        if args.sigma_evolution == "anchored" and "sigma_UV" in args.no_evolve:
+            ap.error("--sigma-evolution anchored evolves sigma_UV with z; "
+                     "--no-evolve sigma_UV already keeps both anchors "
+                     "constant in z (and so inside their prior)")
+    if args.sigma_evolution is None:
+        args.sigma_evolution = "shared"
+    if args.sigma_prior is not None and not (
+            0.0 <= args.sigma_prior[0] < args.sigma_prior[1]):
+        ap.error("--sigma-prior LO HI needs 0 <= LO < HI")
     if args.ns_slices is not None:
         if args.ns_slices < 1:
             ap.error("--ns-slices must be a positive integer")
@@ -3160,7 +3258,8 @@ def run_redshift(args):
     (interrupted before any step was saved).
     """
     z = args.z
-    spec = fixed_spec(args.fix, args.free, args.satellites, args.sigma_mh)
+    spec = fixed_spec(args.fix, args.free, args.satellites, args.sigma_mh,
+                      args.sigma_prior)
 
     shuntov = shuntov25_values(z, args.shuntov)
     ref = shuntov_label(args.shuntov)
@@ -3342,6 +3441,39 @@ def nested_result(res, params, seed):
                            extras=extras, backend="dynesty")
 
 
+def provisional_nested_result(checkpoint, params, seed):
+    """``(result, res)``: the provisional posterior of an unfinished dynesty
+    run, from its checkpoint, or ``(None, None)`` if there is none yet.
+
+    The sampler is restored and its live points added to the dead points
+    as dynesty does when a run stops (the remaining prior volume shared
+    among them), so the samples and ln Z are those the run would give if it
+    stopped at the checkpoint: the posterior is roughly right once the bulk
+    of its mass has been passed (remaining dlogz of order 1 or less), and
+    ln Z is underestimated by up to the remaining dlogz.
+    ``result.extras`` has ``converged=False`` and ``dlogz_remaining``, the
+    stopping criterion at the checkpoint (``--dlogz`` for a finished run).
+    The checkpoint itself is not changed."""
+    from dynesty.utils import restore_sampler
+
+    if not Path(checkpoint).exists():
+        return None, None
+    sampler = restore_sampler(str(checkpoint))
+    if not len(sampler.saved_run["logz"]):
+        return None, None
+    logz = sampler.saved_run["logz"][-1]
+    logvol = sampler.saved_run["logvol"][-1]
+    dlogz_left = float(np.logaddexp(0.0, np.max(sampler.live_logl) + logvol
+                                    - logz))
+    if not sampler.added_live:   # already added if the run had just ended
+        for _ in sampler.add_live_points():   # a generator: run it through
+            pass
+    res = sampler.results
+    result = nested_result(res, params, seed)
+    result.extras.update(converged=False, dlogz_remaining=dlogz_left)
+    return result, res
+
+
 def run_nested(args, params, like, settings, plot_paths, plot_fn):
     """Nested sampling (``--sampler dynesty``) in ``args.outdir``: start,
     or resume from the checkpoint, run to ``--dlogz``, then write the fit,
@@ -3350,8 +3482,12 @@ def run_nested(args, params, like, settings, plot_paths, plot_fn):
     Termination-safe: the sampler state is checkpointed every
     ``--checkpoint-every`` seconds (atomically), so after Ctrl-C, ``kill``
     (SIGTERM, also SLURM's walltime signal) or even ``kill -9``, re-running
-    the same command continues from the last checkpoint. An unfinished run
-    has no posterior or evidence yet, so it writes no fit or plots.
+    the same command continues from the last checkpoint. After Ctrl-C or
+    ``kill`` the fit and plots are still made, as for emcee, from the
+    provisional posterior at the last checkpoint
+    (:func:`provisional_nested_result`), marked as unfinished; nothing that
+    a finished run writes (posterior.npz, nested_results.pkl, completed in
+    nested_state.json) is written.
     Returns "run", "converged" (already complete), or "interrupted".
     """
     import pickle
@@ -3437,9 +3573,43 @@ def run_nested(args, params, like, settings, plot_paths, plot_fn):
                      f"every {args.checkpoint_every:g} s) is in {checkpoint}"
                      if checkpoint.exists() else
                      "no checkpoint had been written yet")
-            print(f"\nInterrupted: {saved}. Re-run the same command to resume."
-                  " An unfinished nested-sampling run has no posterior or "
-                  "evidence, so no fit or plots are written.")
+            print(f"\nInterrupted: {saved}. Re-run the same command to "
+                  "resume.", flush=True)
+            try:
+                result, res = provisional_nested_result(checkpoint, params,
+                                                        args.seed)
+            except Exception as exc:   # an unreadable checkpoint: no plots
+                print(f"Could not build a provisional posterior from "
+                      f"{checkpoint} ({type(exc).__name__}: {exc}); no fit "
+                      "or plots are written.")
+                return "interrupted"
+            if result is None:
+                print("No iterations were saved yet: no fit or plots.")
+                return "interrupted"
+            ex = result.extras
+            print(f"Building the fit and plots from the PROVISIONAL posterior "
+                  f"at the last checkpoint: {ex['n_iterations']} iterations, "
+                  f"remaining dlogz = {ex['dlogz_remaining']:.3g} (the run "
+                  f"stops at < {args.dlogz:g}). ln Z and the posterior are "
+                  "not final.", flush=True)
+            print(result)
+            print(f"ln Z (provisional) = {result.log_evidence:.3f} +- "
+                  f"{result.log_evidence_err:.3f} | effective sample size: "
+                  f"{ex['ess']:.0f}")
+            gof = goodness_of_fit(like.chi2(result.median_params()),
+                                  like.ndata, len(result.names))
+            print(f"At the posterior median: chi2 = {gof['chi2']:.2f} for "
+                  f"{like.ndata} points - {len(result.names)} free = "
+                  f"{gof['dof']} dof; reduced chi2 = {gof['chi2_red']:.2f}; "
+                  f"p-value = {gof['p_value']:.3g} ({gof['n_sigma']:.1f} "
+                  "sigma)")
+            print("Making plots (provisional)...", flush=True)
+            plot_fn(result, 0, None)
+            from dynesty import plotting as dyplot
+            fig, _ = dyplot.runplot(res)
+            fig.savefig(outdir / NESTED_RUN_PLOT, bbox_inches="tight")
+            plt.close(fig)
+            print("Saved " + ", ".join(str(p) for p in plot_paths))
             return "interrupted"
         res = out.extras["results"]
         tmp = results_path.with_name(results_path.name + ".tmp")
@@ -3652,7 +3822,13 @@ def main():
         "slope": "sigma_UV linear in log10 Mh, given at 10^10.5 Msun with a "
                  "slope (--sigma-mh slope)",
         "anchors": "sigma_UV linear in log10 Mh, given at 10^9.5 and "
-                   "10^11.5 Msun (--sigma-mh anchors)"}[args.sigma_mh])
+                   "10^11.5 Msun (--sigma-mh anchors)"}[args.sigma_mh]
+          + ("; each anchor at the lowest and highest z "
+             "(--sigma-evolution anchored)"
+             if args.joint and args.sigma_evolution == "anchored" else "")
+          + (f"; prior Uniform({args.sigma_prior[0]:g}, "
+             f"{args.sigma_prior[1]:g}) (--sigma-prior)"
+             if args.sigma_prior is not None else ""))
     if args.joint:
         _sigterm_to_keyboardinterrupt()
         try:
