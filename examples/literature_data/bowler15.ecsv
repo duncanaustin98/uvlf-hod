@@ -1,0 +1,25 @@
+# %ECSV 1.0
+# ---
+# datatype:
+# - {name: z, datatype: float64}
+# - {name: M, unit: mag, datatype: float64}
+# - {name: phi, unit: 1 / (mag Mpc3), datatype: float64}
+# - {name: phi_err_upp, unit: 1 / (mag Mpc3), datatype: float64}
+# - {name: phi_err_low, unit: 1 / (mag Mpc3), datatype: float64}
+# - {name: deltaM, unit: mag, datatype: float64}
+# meta: !!omap
+# - {x: M}
+# - {y: phi}
+# - {name: Bowler et al. 2015}
+# - {type: binned}
+# - redshifts: [5.9]
+# - observatory: [VISTA, Subaru]
+# - references: [2015MNRAS.452.1817B]
+# - {source: 'Table 1 of Bowler et al. 2015 (arXiv:1411.2976), combined UltraVISTA/COSMOS + UDS/SXDS sample, 5.7 < z_phot < 6.3 (median z = 5.9); M_UV and deltaM are the tabulated bin centres and widths. Same values as flags_data bowler15.ecsv, checked against the paper.'}
+# schema: astropy-2.0
+z M phi phi_err_upp phi_err_low deltaM
+5.9 -22.625 1.16e-06 0.67e-06 0.67e-06 0.5
+5.9 -22.125 5.98e-06 1.64e-06 1.64e-06 0.5
+5.9 -21.750 1.90e-05 0.41e-05 0.41e-05 0.25
+5.9 -21.500 3.92e-05 0.70e-05 0.70e-05 0.25
+5.9 -21.250 9.14e-05 1.39e-05 1.39e-05 0.25

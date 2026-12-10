@@ -1,0 +1,25 @@
+# %ECSV 1.0
+# ---
+# datatype:
+# - {name: z, datatype: float64}
+# - {name: M, unit: mag, datatype: float64}
+# - {name: phi, unit: 1 / (mag Mpc3), datatype: float64}
+# - {name: phi_err_upp, unit: 1 / (mag Mpc3), datatype: float64}
+# - {name: phi_err_low, unit: 1 / (mag Mpc3), datatype: float64}
+# - {name: deltaM, unit: mag, datatype: float64}
+# meta: !!omap
+# - {x: M}
+# - {y: phi}
+# - {name: Stefanon et al. 2019}
+# - {type: binned}
+# - redshifts: [8.0, 9.0]
+# - observatory: [VISTA, Hubble, Spitzer]
+# - references: [2019ApJ...883...99S]
+# - {source: 'Table 6 of Stefanon et al. 2019 (arXiv:1902.10713), Vmax LFs over UltraVISTA/COSMOS; z~8 median z_phot = 8.4, z~9 is z_phot >= 8.6. The text gives 0.5 mag bins, used as deltaM (the z~9 centres are 0.35-0.4 mag apart). Left out: the faintest bin of each redshift (z~8 M=-21.55, z~9 M=-21.20), flagged in the table as including sources below the detection threshold and called likely incomplete (lower limits). Values as in flags_data stefanon19_new.ecsv, checked against the paper.'}
+# schema: astropy-2.0
+z M phi phi_err_upp phi_err_low deltaM
+8 -22.55 0.76e-06 0.74e-06 0.41e-06 0.5
+8 -22.05 1.38e-06 1.09e-06 0.66e-06 0.5
+9 -22.35 0.43e-06 0.99e-06 0.36e-06 0.5
+9 -22.00 0.43e-06 0.98e-06 0.36e-06 0.5
+9 -21.60 1.14e-06 1.50e-06 0.73e-06 0.5

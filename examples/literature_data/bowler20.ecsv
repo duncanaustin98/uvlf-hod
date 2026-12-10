@@ -1,0 +1,25 @@
+# %ECSV 1.0
+# ---
+# datatype:
+# - {name: z, datatype: float64}
+# - {name: M, unit: mag, datatype: float64}
+# - {name: phi, unit: 1 / (mag Mpc3), datatype: float64}
+# - {name: phi_err_upp, unit: 1 / (mag Mpc3), datatype: float64}
+# - {name: phi_err_low, unit: 1 / (mag Mpc3), datatype: float64}
+# - {name: deltaM, unit: mag, datatype: float64}
+# meta: !!omap
+# - {x: M}
+# - {y: phi}
+# - {name: Bowler et al. 2020}
+# - {type: binned}
+# - redshifts: [8.0, 9.0]
+# - observatory: [VISTA]
+# - references: [2020MNRAS.493.2059B]
+# - {source: 'Table 6 of Bowler et al. 2020 (arXiv:1911.12832), UltraVISTA/COSMOS + VIDEO/XMM-LSS, redshift bins of width 1 centred on z = 8 and 9; deltaM as tabulated. Same values as flags_data bowler20.ecsv (whose references field wrongly gives 2022arXiv220712356D), checked against the paper.'}
+# schema: astropy-2.0
+z M phi phi_err_upp phi_err_low deltaM
+8 -22.90 0.14e-06 0.06e-06 0.06e-06 1.0
+8 -22.15 0.58e-06 0.33e-06 0.33e-06 0.5
+8 -21.65 2.95e-06 0.98e-06 0.98e-06 0.5
+9 -22.90 0.16e-06 0.11e-06 0.11e-06 1.0
+9 -21.90 0.84e-06 0.49e-06 0.49e-06 1.0

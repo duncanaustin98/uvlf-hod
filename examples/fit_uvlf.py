@@ -124,6 +124,28 @@ literature go under a folder named after the data, e.g.
 instead of ``EPOCHS_DR2_UVLF/`` (same layout below it), and params.h5 stores the fitted points (group ``literature``). The UVLF plot
 shows them, with their residuals and in the chi^2.
 
+Joint fits can also fit literature UVLFs beyond the EPOCHS-v2 redshifts,
+each with an option of its own (never a default), at all its redshifts or
+only at those given (``--bouwens21 4 5 6``):
+
+    --bouwens21    Bouwens+21 HST UVLF, z ~ 2-10 (Table 4 of Bouwens et al.
+                   2021)
+    --bowler15     Bowler+15 UltraVISTA + UDS bright end, z ~ 5.9
+    --stefanon19   Stefanon+19 UltraVISTA bright end, z ~ 8, 9
+    --bowler20     Bowler+20 UltraVISTA + VIDEO bright end, z ~ 8, 9
+
+Their redshifts within 0.5 of a fitted EPOCHS-v2 bin (7-12.5) are fitted in
+that bin, like a ``--lit`` set; the others become bins of their own (one
+per 0.5 in z: Bowler+15's z = 5.9 joins Bouwens+21's z ~ 6 bin), fitted to
+literature data only. The pivot ``--z-pivot`` then defaults to the lowest
+fitted redshift (z_p = 2 with all of Bouwens+21) rather than 7, and the
+anchored parameters (Mc, a, b) are given at the lowest and highest fitted z
+(e.g. 2 and 12.5). The M_UV cut applies to them too. Runs go under
+``EPOCHS_DR2+Bouwens21[+...]_UVLF`` in folders ``z=2+3+...+12.5``:
+
+    python examples/fit_uvlf.py --z all --joint --lit --bouwens21 --bowler15 \
+        --stefanon19 --bowler20 --free logMc --free b
+
 Usage (run as a script so multiprocessing works):
 
     python examples/fit_uvlf.py --z 7
@@ -315,7 +337,8 @@ from halogal.dust import (DEFAULT_DUST, BetaDust, LinearBetaMUV,  # noqa: E402
 from halogal.luminosity import MUV_from_SFR  # noqa: E402
 from halogal.model import HODModel, Observables  # noqa: E402
 from literature_data import (  # noqa: E402
-    DEFAULT_LITERATURE, LITERATURE, literature_tag, load_literature_uvlf)
+    DEFAULT_LITERATURE, LITERATURE, literature_redshifts, literature_tag,
+    load_literature_uvlf)
 from austin26_data import (  # noqa: E402
     BIN_WIDTH, DATA_FILE, REDSHIFTS, ZBIN_EDGES, load_austin26_uvlf)
 
@@ -1002,10 +1025,18 @@ def posterior_draws(result, n_draws=200, seed=0):
     return [result.parameter_set.to_dict(result.samples[i]) for i in idx]
 
 
+def z_range_tex(z):
+    """``$6.5 < z < 7.5$`` for an EPOCHS-v2 bin, ``$z \\sim 3$`` for a bin of
+    literature data only (joint fits with ``--bouwens21`` etc.)."""
+    if z in ZBIN_EDGES:
+        zlo, zhi = ZBIN_EDGES[z]
+        return f"${zlo:g} < z < {zhi:g}$"
+    return rf"$z \sim {z:g}$"
+
+
 def fit_title(result, z, what="EPOCHS-v2 UVLF"):
-    zlo, zhi = ZBIN_EDGES[z]
     free_txt = ", ".join(LABELS.get(n, n) for n in result.names)
-    return f"{what}, ${zlo:g} < z < {zhi:g}$\nfree: {free_txt}"
+    return f"{what}, {z_range_tex(z)}\nfree: {free_txt}"
 
 
 def fixed_box(ax, spec, shuntov, ref, x=0.03, y=0.97, ha="left", va="top"):
@@ -1031,8 +1062,12 @@ def plot_uvlf_residuals(result, like, dataset, data_all, shuntov, z, muv_max,
     literature sets ``(Dataset, data dict)`` at this z: shown with their own
     markers, and included in the residuals and chi^2. The model curves are
     averaged over the EPOCHS-v2 bin width; each set's residuals use the model
-    averaged over its own bin widths, as fitted.
+    averaged over its own bin widths, as fitted. ``dataset`` and ``data_all``
+    are None for a joint-fit bin of literature data only (``--bouwens21`` etc.).
     """
+    epochs = dataset is not None
+    if not epochs:   # no EPOCHS-v2 points: empty arrays in their place
+        data_all = {k: np.zeros(0) for k in DATA_ARRAYS}
     parametrization = like.parametrization
     obs = plot_observables(like, z)
 
@@ -1050,8 +1085,7 @@ def plot_uvlf_residuals(result, like, dataset, data_all, shuntov, z, muv_max,
     # Goodness of fit at the posterior median, using the likelihood's own
     # model and split-normal chi^2 (side-selected errors).
     predicted = like.predict_all(median)
-    model_fit = predicted[dataset.label]["model"]
-    fitted = [dataset] + [ds for ds, _ in lit]
+    fitted = ([dataset] if epochs else []) + [ds for ds, _ in lit]
     stats = goodness_of_fit(
         sum(ds.chi2(predicted[ds.label]["model"]) for ds in fitted),
         sum(ds.data.size for ds in fitted),
@@ -1075,10 +1109,12 @@ def plot_uvlf_residuals(result, like, dataset, data_all, shuntov, z, muv_max,
             label=f"{ref} at $z={z:g}$" if ref == "Shuntov+25" else ref)
 
     fit = ~excl
-    ax.errorbar(data_all["MUV"][fit], data_all["phi"][fit],
-                yerr=[data_all["phi_err_low"][fit], data_all["phi_err_upp"][fit]],
-                fmt="o", color="k", ms=6, capsize=2,
-                label="EPOCHS-v2 (fitted)", zorder=5)
+    if epochs:
+        ax.errorbar(data_all["MUV"][fit], data_all["phi"][fit],
+                    yerr=[data_all["phi_err_low"][fit],
+                          data_all["phi_err_upp"][fit]],
+                    fmt="o", color="k", ms=6, capsize=2,
+                    label="EPOCHS-v2 (fitted)", zorder=5)
     if excl.any():
         ax.errorbar(data_all["MUV"][excl], data_all["phi"][excl],
                     yerr=[data_all["phi_err_low"][excl],
@@ -1102,7 +1138,9 @@ def plot_uvlf_residuals(result, like, dataset, data_all, shuntov, z, muv_max,
     ax.set_yscale("log")
     ax.set_ylim(max(ymin, 1e-9), 3 * np.max(phi_all + upp_all))
     ax.set_ylabel(r"$\Phi\ [{\rm Mpc^{-3}\,mag^{-1}}]$")
-    ax.set_title(fit_title(result, z), fontsize=11)
+    ax.set_title(fit_title(result, z) if epochs else fit_title(
+        result, z, " + ".join(dict.fromkeys(d["name"] for _, d in lit))
+        + " UVLF"), fontsize=11)
     spec = fixed_spec() if spec is None else spec
     fixed_box(ax, spec, shuntov, ref)
     ax.legend(loc="lower right", fontsize=9,
@@ -1121,10 +1159,13 @@ def plot_uvlf_residuals(result, like, dataset, data_all, shuntov, z, muv_max,
         y_hi = np.log10((phi + err_hi) / model)
         return y, y_lo, y_hi
 
-    y_fit, lo_fit, hi_fit = log_ratio(dataset.data, dataset.sigma_low,
-                                      dataset.sigma_upp, model_fit)
-    parts = [(dataset.x, y_fit, lo_fit, hi_fit,
-              dict(fmt="o", color="k", ms=6, capsize=2))]
+    parts = []
+    if epochs:
+        y_fit, lo_fit, hi_fit = log_ratio(
+            dataset.data, dataset.sigma_low, dataset.sigma_upp,
+            predicted[dataset.label]["model"])
+        parts.append((dataset.x, y_fit, lo_fit, hi_fit,
+                      dict(fmt="o", color="k", ms=6, capsize=2)))
     if excl.any():
         y_ex, lo_ex, hi_ex = log_ratio(
             data_all["phi"][excl], data_all["phi_err_low"][excl],
@@ -1142,7 +1183,8 @@ def plot_uvlf_residuals(result, like, dataset, data_all, shuntov, z, muv_max,
     lim = max(0.5, 1.15 * np.max(np.abs(finite)))
     axr.axhline(0, color="k", lw=0.8)
     for x, y, lo, hi, style in parts:
-        lo_clipped = np.where(np.isfinite(lo), lo, -lim)
+        # (not above the point itself, should that fall below the panel)
+        lo_clipped = np.where(np.isfinite(lo), lo, np.minimum(-lim, y))
         axr.errorbar(x, y, yerr=[y - lo_clipped, hi - y], **style)
     axr.set_ylim(-lim, lim)
     axr.grid(axis="y", color="0.9", lw=0.6)
@@ -1169,20 +1211,28 @@ LIT_STYLES = {
     "Bowler+17": dict(fmt="p", color="tab:green"),
     "Varadaraj+23": dict(fmt="v", color="tab:cyan"),
     "Varadaraj+26": dict(fmt="h", color="tab:purple"),
+    "Bouwens+21": dict(fmt="D", color="tab:orange"),
+    "Bowler+15": dict(fmt="<", color="tab:olive"),
+    "Stefanon+19": dict(fmt=">", color="tab:brown"),
+    "Bowler+20": dict(fmt="P", color="tab:pink"),
 }
 
 
-def literature_sets(lit_arg, z, muv_max):
+def literature_sets(lit_arg, z, muv_max, extra=(), epochs=True):
     """Literature UVLF sets to fit at z: ``[(Dataset, data dict), ...]``.
 
     ``lit_arg`` is ``--lit``: None (no literature), [] (the defaults at z,
-    :data:`DEFAULT_LITERATURE`) or a list of names. Sets with no data within
+    :data:`DEFAULT_LITERATURE`) or a list of names. ``extra`` names more sets
+    to fit whatever ``--lit`` is (``--bouwens21`` etc.). Sets with no data within
     0.5 of z (or none passing the M_UV cut) are skipped with a note.
+    ``epochs`` is False for a joint-fit bin without EPOCHS-v2 data.
     """
-    if lit_arg is None:
-        return []
-    names = (DEFAULT_LITERATURE.get(float(z), ()) if len(lit_arg) == 0
+    names = (() if lit_arg is None
+             else DEFAULT_LITERATURE.get(float(z), ()) if len(lit_arg) == 0
              else lit_arg)
+    names = list(dict.fromkeys([*names, *extra]))
+    if not names:
+        return []
     out = []
     for name in names:
         d = load_literature_uvlf(name, z, muv_max=muv_max)
@@ -1197,7 +1247,7 @@ def literature_sets(lit_arg, z, muv_max):
               f"{ds.data.size} bins, M_UV = {d['MUV'].min():g} to "
               f"{d['MUV'].max():g}")
         out.append((ds, d))
-    if not out:
+    if not out and epochs:
         print(f"  no literature data at z = {z:g}: fitting EPOCHS-v2 only")
     return out
 
@@ -2408,10 +2458,12 @@ def joint_params_record(params, roles, zs, z_pivot, source):
     return json.loads(json.dumps(record))
 
 
-def joint_run_settings(args, params, datasets):
+def joint_run_settings(args, params, datasets, zs=None):
     """:func:`run_settings` of a joint fit: everything defining its
     posterior (redshifts, pivot, cut, grid, walkers, priors, fixed values,
-    and a hash of the fitted data of every bin)."""
+    and a hash of the fitted EPOCHS-v2 data of every bin). ``zs``: every
+    fitted redshift (default ``args.redshifts``, the EPOCHS-v2 bins; with
+    ``--bouwens21`` etc. also their bins without EPOCHS-v2 data)."""
     import hashlib
     import json
 
@@ -2422,7 +2474,7 @@ def joint_run_settings(args, params, datasets):
             h.update(np.ascontiguousarray(arr, dtype=float).tobytes())
     settings = {
         "model": "powerlaw",
-        "z": [float(z) for z in args.redshifts],
+        "z": [float(z) for z in (args.redshifts if zs is None else zs)],
         "z_pivot": args.z_pivot,
         "muv_max": args.muv_max,
         "dMUV": datasets[0].dMUV,
@@ -2578,7 +2630,8 @@ def plot_combined_z(result, like, zs, datasets, data_all, lit, muv_max,
     (c) mean M_UV(Mh); (d) the galaxy bias in M_UV bins of the EPOCHS-v2
     width. Each shows the posterior median and 16-84% band per bin, from the
     same draws as the single-bin plots. ``lit`` is ``{z: [(Dataset, data
-    dict), ...]}``.
+    dict), ...]}``. A bin of literature data only (``--bouwens21`` etc.) has
+    ``None`` in ``datasets`` and no entry in ``data_all``.
     """
     par = like.parametrization
     draws = posterior_draws(result, n_draws, seed)
@@ -2599,25 +2652,29 @@ def plot_combined_z(result, like, zs, datasets, data_all, lit, muv_max,
     for z, colour, dataset in zip(zs, colours, datasets):
         print(f"  combined plot: z = {z:g}", flush=True)
         obs = plot_observables(like, z)
-        zlo, zhi = ZBIN_EDGES[z]
-        label = rf"$z = {z:g}$ (${zlo:g}$-${zhi:g}$)"
+        if z in ZBIN_EDGES:
+            zlo, zhi = ZBIN_EDGES[z]
+            label = rf"$z = {z:g}$ (${zlo:g}$-${zhi:g}$)"
+        else:
+            label = rf"$z \sim {z:g}$"
 
         # (a) UVLF
         lo, hi = band([model_uvlf(obs, par, d, z, muv_grid) for d in draws])
         ax_lf.fill_between(muv_grid, lo, hi, color=colour, alpha=0.15, lw=0)
         ax_lf.plot(muv_grid, model_uvlf(obs, par, median, z, muv_grid),
                    color=colour, lw=2, label=label)
-        d_all = data_all[z]
-        fit = (d_all["MUV"] <= muv_max if muv_max is not None
-               else np.ones(len(d_all["MUV"]), bool))
-        for sel, mfc in ((fit, colour), (~fit, "white")):
-            if sel.any():
-                ax_lf.errorbar(d_all["MUV"][sel], d_all["phi"][sel],
-                               yerr=[d_all["phi_err_low"][sel],
-                                     d_all["phi_err_upp"][sel]],
-                               fmt="o", color=colour, mfc=mfc, ms=6,
-                               mec=colour, capsize=0, lw=1, zorder=5)
-        phi_ranges.append(d_all["phi"])
+        d_all = data_all.get(z)
+        if d_all is not None:
+            fit = (d_all["MUV"] <= muv_max if muv_max is not None
+                   else np.ones(len(d_all["MUV"]), bool))
+            for sel, mfc in ((fit, colour), (~fit, "white")):
+                if sel.any():
+                    ax_lf.errorbar(d_all["MUV"][sel], d_all["phi"][sel],
+                                   yerr=[d_all["phi_err_low"][sel],
+                                         d_all["phi_err_upp"][sel]],
+                                   fmt="o", color=colour, mfc=mfc, ms=6,
+                                   mec=colour, capsize=0, lw=1, zorder=5)
+            phi_ranges.append(d_all["phi"])
         for ds, d in lit.get(z, []):
             style = LIT_STYLES.get(d["name"], dict(fmt="s"))
             ax_lf.errorbar(d["MUV"], d["phi"],
@@ -2638,7 +2695,8 @@ def plot_combined_z(result, like, zs, datasets, data_all, lit, muv_max,
             ax.plot(LOG10_MH_GRID, rel["median"], color=colour, lw=2)
         sfe_ranges.append(sfe["median"])
         muv_ranges.append(fitted_muv_range(
-            [dataset] + [ds for ds, _ in lit.get(z, [])]))
+            ([dataset] if dataset is not None else [])
+            + [ds for ds, _ in lit.get(z, [])]))
 
         # (d) galaxy bias in M_UV bins
         def binned(named):
@@ -2765,8 +2823,9 @@ def make_joint_plots(result, burnin, chain_source, ctx):
         zdir.mkdir(exist_ok=True)
         refz = joint_reference(z, source)
         lit = ctx["lit"][z]
-        fitted = [dataset] + [ds for ds, _ in lit]
-        plot_uvlf_residuals(result, like, dataset, ctx["data_all"][z], refz,
+        fitted = ([dataset] if dataset is not None else []) + [
+            ds for ds, _ in lit]
+        plot_uvlf_residuals(result, like, dataset, ctx["data_all"].get(z), refz,
                             z, a.muv_max, zdir / "uvlf_residuals.pdf",
                             n_free=0, lit=lit, **common)
         plot_sfe_mhalo(result, like, fitted, refz, z,
@@ -2792,6 +2851,42 @@ def exponent_prior(args):
     return EXPONENT_PRIOR if lims is None else Uniform(*lims)
 
 
+#: Literature sets with an option of their own for joint fits (never
+#: defaults): option name -> set. They may add bins without EPOCHS-v2 data.
+EXTRA_LIT = {
+    "bouwens21": "Bouwens+21",
+    "bowler15": "Bowler+15",
+    "stefanon19": "Stefanon+19",
+    "bowler20": "Bowler+20",
+}
+#: --z-pivot without any EXTRA_LIT option (with one: the lowest fitted z)
+Z_PIVOT_DEFAULT = 7.0
+#: largest |z_lit - z_bin| for a literature redshift to belong to a bin (as in
+#: literature_data.load_literature_uvlf)
+LIT_DZ_MAX = 0.5
+
+
+def literature_only_bins(extra, epochs_zs):
+    """Joint-fit bins of literature data only: the redshifts of ``extra``
+    (``{set name: [z, ...]}``, as ``args.extra_lit``) with no EPOCHS-v2 bin
+    of ``epochs_zs``, nor an earlier such bin, within LIT_DZ_MAX. Sets come
+    in ``extra`` order, so Bowler+15's z = 5.9 joins Bouwens+21's z = 6."""
+    bins = []
+    for zs in extra.values():
+        for z in sorted(zs):
+            if not any(abs(z - zb) <= LIT_DZ_MAX
+                       for zb in [*epochs_zs, *bins]):
+                bins.append(z)
+    return sorted(bins)
+
+
+def extra_lit_at(extra, z):
+    """The sets of ``extra`` (``{set name: [z, ...]}``) with a selected
+    redshift within LIT_DZ_MAX of bin z."""
+    return [name for name, zs in extra.items()
+            if any(abs(z - zx) <= LIT_DZ_MAX for zx in zs)]
+
+
 def run_joint(args):
     """Fit all ``args.redshifts`` bins at once with power-law evolution.
 
@@ -2815,12 +2910,24 @@ def run_joint(args):
                             "one exponent: --no-evolve sigma_UV)"
                             if set(bad) & set(SIGMA_ANCHORS) else ""))
     ref = shuntov_label(args.shuntov)
-    print(f"Joint fit of z = {', '.join(f'{z:g}' for z in zs)}: free "
-          "parameters evolve as A(z) = A(z_p) [(1+z)/(1+z_p)]^A_1, "
+    # --bouwens21 etc.: their redshifts with no EPOCHS-v2 bin nearby are
+    # bins of their own, fitted to literature data only
+    extra = args.extra_lit
+    lit_only = literature_only_bins(extra, zs)
+    zs = sorted(set(zs) | set(lit_only))
+    print(f"Joint fit of z = {', '.join(f'{z:g}' for z in zs)}"
+          + (f" (z = {', '.join(f'{z:g}' for z in lit_only)}: "
+             "literature only)" if lit_only else "")
+          + ": free parameters evolve as A(z) = A(z_p) [(1+z)/(1+z_p)]^A_1, "
           f"z_p = {args.z_pivot:g}")
 
+    # datasets: one per bin, None for the literature-only bins; data_all
+    # and fitted: the EPOCHS-v2 bins only
     datasets, data_all, fitted = [], {}, []
     for z in zs:
+        if z in lit_only:
+            datasets.append(None)
+            continue
         data_all[z] = load_austin26_uvlf(z)
         d = load_austin26_uvlf(z, muv_max=args.muv_max)
         fitted.append(d)
@@ -2830,7 +2937,20 @@ def run_joint(args):
             label=f"EPOCHS-v2 UVLF z={z:g}"))
         print(f"  z = {z:g}: fitting {datasets[-1].data.size} of "
               f"{len(data_all[z]['MUV'])} bins (M_UV <= {args.muv_max})")
-    lit = {z: literature_sets(args.lit, z, args.muv_max) for z in zs}
+    lit = {}
+    for z in zs:
+        here = extra_lit_at(extra, z)
+        if z in lit_only:
+            print(f"  z = {z:g}: {', '.join(here)} only (no EPOCHS-v2 bin)")
+        lit[z] = literature_sets(args.lit, z, args.muv_max, extra=here,
+                                 epochs=z not in lit_only)
+    empty = [z for z in lit_only if not lit[z]]
+    if empty:
+        raise SystemExit("no literature point at z = "
+                         f"{', '.join(f'{z:g}' for z in empty)} passes "
+                         f"M_UV <= {args.muv_max}; leave those z out")
+    epochs_zs = [z for z in zs if z not in lit_only]
+    epochs_datasets = [d for d in datasets if d is not None]
     lit_all = [item for z in zs for item in lit[z]]
 
     params, roles = build_joint_parameters(
@@ -2854,12 +2974,12 @@ def run_joint(args):
     record = joint_params_record(params, roles, zs, args.z_pivot,
                                  args.shuntov)
     settings = sampler_settings(args, {
-        **joint_run_settings(args, params, datasets),
+        **joint_run_settings(args, params, epochs_datasets, zs),
         **literature_settings(lit_all)})
     data_rec = {k: np.concatenate([np.asarray(d[k], float) for d in fitted])
                 for k in DATA_ARRAYS}
     data_rec["z"] = np.concatenate([np.full(len(d["MUV"]), z)
-                                    for z, d in zip(zs, fitted)])
+                                    for z, d in zip(epochs_zs, fitted)])
     data_rec.update(dMUV=float(BIN_WIDTH), source=DATA_FILE.name,
                     muv_max=(np.nan if args.muv_max is None
                              else float(args.muv_max)))
@@ -2889,7 +3009,7 @@ def run_joint(args):
     write_literature(params_path, lit_all)
 
     like = GaussianLikelihood(
-        datasets + [ds for ds, _ in lit_all],
+        epochs_datasets + [ds for ds, _ in lit_all],
         ModelParametrization("powerlaw", params, z_pivot=args.z_pivot,
                              z_lo=min(zs), z_hi=max(zs),
                              sigma_anchors=spec.sigma_mh == "anchors"),
@@ -3124,9 +3244,11 @@ def parse_args():
                     help="fit all --z bins at once, each free parameter A "
                          "evolving as A(z) = A(z_p) [(1+z)/(1+z_p)]^A_1 "
                          "(with one bin: the single-z fit, no evolution)")
-    ap.add_argument("--z-pivot", type=float, default=7.0,
+    ap.add_argument("--z-pivot", type=float, default=None,
                     help="--joint: pivot redshift z_p where each power law "
-                         "is normalised (default 7)")
+                         "is normalised (default 7, the lowest EPOCHS-v2 "
+                         "bin; with --bouwens21, --bowler15, --stefanon19 "
+                         "or --bowler20 the lowest fitted redshift)")
     ap.add_argument("--exponent-prior", type=float, nargs=2, default=None,
                     metavar=("LO", "HI"),
                     help="--joint: flat prior of every power-law exponent "
@@ -3189,6 +3311,26 @@ def parse_args():
                          + "); or the named sets, any of "
                          + ", ".join(LITERATURE)
                          + ". Default: EPOCHS-v2 only")
+    lit_blurb = {
+        "bouwens21": "the Bouwens+21 HST UVLF (z ~ 2-10)",
+        "bowler15": "the Bowler+15 UltraVISTA + UDS bright end (z ~ 6)",
+        "stefanon19": "the Stefanon+19 UltraVISTA bright end (z ~ 8-9)",
+        "bowler20": "the Bowler+20 UltraVISTA + VIDEO bright end (z ~ 8-9)",
+    }
+    for opt, name in EXTRA_LIT.items():
+        ap.add_argument(f"--{opt}", nargs="*", type=float, default=None,
+                        metavar="Z",
+                        help=f"--joint: also fit {lit_blurb[opt]} (not by "
+                             "default), at its redshifts Z (with no Z: all "
+                             "of " + ", ".join(
+                                 f"{z:g}" for z in literature_redshifts(name))
+                             + "). Those within 0.5 of a fitted EPOCHS-v2 "
+                             "bin are fitted in that bin, as a --lit set; "
+                             "the others become bins of their own. The "
+                             "pivot --z-pivot then defaults to the lowest "
+                             "fitted z, and the anchored parameters (Mc, a, "
+                             "b) are given at the lowest and highest fitted "
+                             f"z. For single-z fits use --lit {name}")
     args = ap.parse_args()
     args.redshifts = parse_redshifts(args.z)
     # one name per dust model, so --dust default and --dust bouwens14 share
@@ -3200,12 +3342,42 @@ def parse_args():
             ap.error(f"--lit {', '.join(unknown)}: unknown; choose from "
                      f"{', '.join(LITERATURE)}")
         args.lit = list(dict.fromkeys(args.lit))
-    if args.joint and len(args.redshifts) < 2:
+    # --bouwens21 etc.: args.extra_lit = {set name: [tabulated z, ...]}
+    args.extra_lit = {}
+    for opt, name in EXTRA_LIT.items():
+        sel = getattr(args, opt)
+        if sel is None:
+            continue
+        if not args.joint:
+            ap.error(f"--{opt} only applies to --joint fits (for a "
+                     f"single-z fit use --lit {name})")
+        tab = literature_redshifts(name)
+        bad = [z for z in sel if not any(np.isclose(z, t) for t in tab)]
+        if bad:
+            ap.error(f"--{opt} {' '.join(f'{z:g}' for z in bad)}: not a "
+                     f"{name} redshift; choose from "
+                     f"{', '.join(f'{z:g}' for z in tab)}")
+        if args.lit and name in args.lit:
+            ap.error(f"give {name} with --{opt} or --lit, not both")
+        args.extra_lit[name] = sorted(
+            {t for t in tab if not sel or any(np.isclose(z, t)
+                                              for z in sel)})
+    n_bins = len(set(args.redshifts) | set(literature_only_bins(
+        args.extra_lit, args.redshifts)))
+    if args.joint and n_bins < 2 and args.extra_lit:
+        ap.error("literature with a single bin: fit it without --joint, "
+                 "with --lit")
+    if args.joint and n_bins < 2:
         # One bin: nothing to evolve. Run the ordinary single-z fit.
         print(f"--joint with one bin (z = {args.redshifts[0]:g}): fitting it "
               "without redshift evolution (the single-z fit)"
               + ("; --no-evolve ignored" if args.no_evolve else ""))
         args.joint, args.no_evolve = False, []
+    if args.z_pivot is None:
+        # with --bouwens21 etc.: the lowest fitted redshift
+        args.z_pivot = (min(set(args.redshifts) | set(literature_only_bins(
+            args.extra_lit, args.redshifts))) if args.extra_lit
+            else Z_PIVOT_DEFAULT)
     if args.no_evolve and not args.joint:
         ap.error("--no-evolve only applies to --joint fits")
     if args.slope_evolution is not None and not args.joint:
