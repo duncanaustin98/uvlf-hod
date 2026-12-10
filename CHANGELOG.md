@@ -4,6 +4,15 @@
 
 ### Added
 
+- **`LinearBetaMUV.bouwens14_slope_epochs_norm()`**: the Bouwens+14 z = 8
+  beta-M_UV slope (-0.15) through the EPOCHS Paper-1 beta(M_UV = -19, z) fit,
+  with the Paper-1 sigma_beta(z).
+- **`SwitchZBetaMUV(low, high, z_switch)`**: one beta-M_UV relation below
+  `z_switch` and another from it upwards. `SwitchZBetaMUV.bouwens14_epochs()`
+  is Bouwens+14 at z < 8 and the relation above at z >= 8: `--dust b14epochs`
+  in `examples/fit_uvlf.py`, now its default `--dust` (and what `--dust
+  default` means); `bouwens14` stays the halogal package default.
+
 - **`halogal.dust`**: a general dust prescription replacing the on/off
   `add_dust` switch. Models take `dust=<DustModel>` (or `dust=None` for no
   dust).

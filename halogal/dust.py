@@ -40,6 +40,7 @@ __all__ = [
     "ZFunction", "ConstantZ", "LinearZ", "PowerLawZ", "TabulatedZ",
     "as_z_function",
     "BetaMUVRelation", "LinearBetaMUV", "Bouwens14BetaMUV", "FunctionBetaMUV",
+    "SwitchZBetaMUV",
     "DustModel", "NoDust", "BetaDust", "DEFAULT_DUST", "resolve_dust",
 ]
 
@@ -259,6 +260,31 @@ class LinearBetaMUV(BetaMUVRelation):
                                  p["sigma_beta"], z_pivot=p["z_pivot"],
                                  M0=p["M0"], z_clip=p["z_range"])
 
+    @classmethod
+    def bouwens14_slope_epochs_norm(cls, z_slope=8.0, sigma_beta=None):
+        """Bouwens+14 slope with the EPOCHS Paper-1 normalisation.
+
+        ``beta = beta_P1(z) + dbeta_dMUV * (M_UV + 19)``: a straight line in
+        M_UV with the Bouwens+14 slope at ``z_slope`` (interpolated in their
+        table as :class:`Bouwens14BetaMUV`; -0.15 at the default z = 8), the
+        same at every redshift, through the EPOCHS Paper-1 beta(M_UV = -19, z)
+        fit (``config.EPOCHS_PAPER1_BETA_MUV``, held constant outside its
+        fitted 6.5 <= z <= 13.5). No Bouwens+14 faint-end curvature: their
+        exponential approach to beta = -2.33 cannot pass through a
+        normalisation bluer than -2.33, as Paper-1's is from z ~ 8.
+
+        ``sigma_beta`` defaults to the Paper-1 sigma_beta(z) fit (held
+        constant outside the same range); give a number (e.g. 0.34, the
+        Bouwens+14 value) or anything :func:`as_z_function` accepts instead.
+        """
+        p = EPOCHS_PAPER1_BETA_MUV
+
+        def lin(pair):
+            return LinearZ(*pair, z_pivot=p["z_pivot"], z_clip=p["z_range"])
+        slope = float(np.interp(z_slope, BETA_Z_DATA, DBETA_DMUV))
+        sig = lin(p["sigma_beta"]) if sigma_beta is None else sigma_beta
+        return cls(lin(p["beta_M0"]), slope, sig, M0=p["M0"])
+
     def mean(self, z, MUV):
         z, MUV = np.broadcast_arrays(np.asarray(z, float), np.asarray(MUV, float))
         return self.beta_M0(z) + self.dbeta_dMUV(z) * (MUV - self.M0)
@@ -300,6 +326,56 @@ class Bouwens14BetaMUV(BetaMUVRelation):
 
     def _state(self):
         return (self.sigma_beta,)
+
+    _init_args = _state
+
+
+class SwitchZBetaMUV(BetaMUVRelation):
+    """One beta-M_UV relation below ``z_switch`` and another from it upwards.
+
+    ``low`` gives the mean and scatter of beta at ``z < z_switch`` and
+    ``high`` at ``z >= z_switch`` (both :class:`BetaMUVRelation`).
+
+    Examples
+    --------
+    >>> # Bouwens+14 below z = 8, its z = 8 slope through the EPOCHS Paper-1
+    >>> # beta(M_UV = -19, z) from z = 8 up
+    >>> rel = SwitchZBetaMUV.bouwens14_epochs()
+    """
+
+    def __init__(self, low, high, z_switch):
+        if not (isinstance(low, BetaMUVRelation)
+                and isinstance(high, BetaMUVRelation)):
+            raise TypeError("low and high must be BetaMUVRelation objects")
+        self.low, self.high = low, high
+        self.z_switch = float(z_switch)
+        self._freeze()
+
+    @classmethod
+    def bouwens14_epochs(cls, z_switch=8.0, sigma_beta=None):
+        """Bouwens+14 (:class:`Bouwens14BetaMUV`, sigma_beta = 0.34) below
+        ``z_switch``; from it upwards the Bouwens+14 slope at ``z_switch``
+        through the EPOCHS Paper-1 beta(M_UV = -19, z)
+        (:meth:`LinearBetaMUV.bouwens14_slope_epochs_norm`, whose
+        ``sigma_beta`` default is the Paper-1 sigma_beta(z))."""
+        return cls(Bouwens14BetaMUV(),
+                   LinearBetaMUV.bouwens14_slope_epochs_norm(
+                       z_slope=z_switch, sigma_beta=sigma_beta),
+                   z_switch)
+
+    def _pick(self, z, MUV, method):
+        z, MUV = np.broadcast_arrays(np.asarray(z, float), np.asarray(MUV, float))
+        return np.where(z < self.z_switch, getattr(self.low, method)(z, MUV),
+                        getattr(self.high, method)(z, MUV))
+
+    def mean(self, z, MUV):
+        return self._pick(z, MUV, "mean")
+
+    def sigma(self, z, MUV):
+        return self._pick(z, MUV, "sigma")
+
+    def _state(self):
+        return (self.low, self.high, self.z_switch)
 
     _init_args = _state
 

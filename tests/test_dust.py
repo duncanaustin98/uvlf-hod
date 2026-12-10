@@ -14,7 +14,8 @@ from halogal.config import (DUST_BETA_INTR, DUST_C0, DUST_C1, DUST_SIGMA_BETA,
                             EPOCHS_PAPER1_BETA_MUV)
 from halogal.dust import (DEFAULT_DUST, BetaDust, Bouwens14BetaMUV, ConstantZ,
                           FunctionBetaMUV, LinearBetaMUV, LinearZ, NoDust,
-                          PowerLawZ, TabulatedZ, as_z_function, resolve_dust)
+                          PowerLawZ, SwitchZBetaMUV, TabulatedZ, as_z_function,
+                          resolve_dust)
 from halogal.luminosity import (MUV_from_SFR, SFR_from_MUV, beta_color,
                                 dust_attenuation)
 from halogal.model import Observables
@@ -119,6 +120,40 @@ class TestBetaRelations:
             epochs_beta.mean(6.5, -19.0))
         assert epochs_beta.mean(16.0, -19.0) == pytest.approx(
             epochs_beta.mean(13.5, -19.0))
+
+    def test_bouwens14_slope_epochs_norm(self):
+        p = EPOCHS_PAPER1_BETA_MUV
+        rel = LinearBetaMUV.bouwens14_slope_epochs_norm()
+        for z in (7.0, 10.0, 12.5):
+            # Paper-1 normalisation at M_UV = -19, Bouwens+14 z = 8 slope
+            norm = p["beta_M0"][0] + p["beta_M0"][1] * (z - p["z_pivot"])
+            b = rel.mean(z, np.array([-19.0, -21.0]))
+            assert b[0] == pytest.approx(norm)
+            assert b[1] - b[0] == pytest.approx(-2.0 * -0.15)
+            assert rel.sigma(z, -19.0) == pytest.approx(
+                p["sigma_beta"][0] + p["sigma_beta"][1] * (z - p["z_pivot"]))
+        # held constant outside the Paper-1 range; sigma_beta can be replaced
+        assert rel.mean(3.0, -19.0) == pytest.approx(rel.mean(6.5, -19.0))
+        rel34 = LinearBetaMUV.bouwens14_slope_epochs_norm(sigma_beta=0.34)
+        assert rel34.sigma(9.0, -19.0) == pytest.approx(0.34)
+        assert rel34.mean(9.0, -20.0) == pytest.approx(rel.mean(9.0, -20.0))
+
+    def test_bouwens14_epochs_switches_at_z8(self):
+        rel = SwitchZBetaMUV.bouwens14_epochs()
+        b14 = Bouwens14BetaMUV()
+        high = LinearBetaMUV.bouwens14_slope_epochs_norm()
+        M = np.array([-22.0, -19.0, -17.0])
+        for z in (2.0, 5.0, 7.0, 7.99):
+            assert rel.mean(z, M) == pytest.approx(b14.mean(z, M))
+            assert np.all(rel.sigma(z, M) == DUST_SIGMA_BETA)
+        for z in (8.0, 10.0, 12.5):
+            assert rel.mean(z, M) == pytest.approx(high.mean(z, M))
+            assert rel.sigma(z, M) == pytest.approx(high.sigma(z, M))
+        # array redshifts pick per element; value-comparable and picklable
+        assert rel.mean(np.array([7.0, 9.0]), -19.0) == pytest.approx(
+            [b14.mean(7.0, -19.0), high.mean(9.0, -19.0)])
+        assert rel == SwitchZBetaMUV.bouwens14_epochs()
+        assert pickle.loads(pickle.dumps(rel)) == rel
 
     def test_from_table_interpolates_between_bins(self):
         rel = LinearBetaMUV.from_table([7, 8], [-2.2, -2.4], [-0.1, 0.0],

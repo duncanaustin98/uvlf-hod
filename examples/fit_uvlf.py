@@ -19,11 +19,18 @@ redshift. On the command line (all repeatable):
 Dust (``--dust``, see :data:`DUST_CHOICES` and ``halogal.dust``):
     --dust bouwens14    Bouwens+14 beta-M_UV (sigma_beta = 0.34) with the
                         Meurer+99 A_UV-beta relation (the halogal default
-                        dust, and the default here; ``--dust default`` is an
-                        alias)
+                        dust)
     --dust epochs       EPOCHS Paper-1 beta-M_UV fits (beta(M_UV=-19),
                         dbeta/dM_UV and sigma_beta linear in z about z = 7),
                         with Meurer+99
+    --dust b14epochs    Bouwens+14 + EPOCHS Paper-1, with Meurer+99
+                        (SwitchZBetaMUV.bouwens14_epochs): at z < 8 the
+                        Bouwens+14 relation (as --dust bouwens14); at z >= 8
+                        the Bouwens+14 z = 8 slope dbeta/dM_UV = -0.15 (a
+                        straight line, no faint-end flattening) through the
+                        Paper-1 beta(M_UV=-19, z), with the Paper-1
+                        sigma_beta(z) (held constant above z = 13.5). The
+                        default here; ``--dust default`` is an alias
     --dust none         no dust
 Satellites are off by default (``--no-satellites``, centrals only): the
 satellite HOD (``logMcut``, ``logMsat``, ``asat``) is dropped from the model
@@ -333,7 +340,7 @@ from halogal.inference.parametrization import (  # noqa: E402
     HOD_PARAM_SPEC, sigma_line_at)
 from halogal.config import SIGMA_ANCHOR_LOGMH  # noqa: E402
 from halogal.dust import (DEFAULT_DUST, BetaDust, LinearBetaMUV,  # noqa: E402
-                          NoDust, resolve_dust)
+                          NoDust, SwitchZBetaMUV, resolve_dust)
 from halogal.luminosity import MUV_from_SFR  # noqa: E402
 from halogal.model import HODModel, Observables  # noqa: E402
 from literature_data import (  # noqa: E402
@@ -1451,6 +1458,9 @@ DUST_CHOICES = {
     "bouwens14": (DEFAULT_DUST, r"Bouwens+14 $\beta$-$M_{\rm UV}$"),
     "epochs": (BetaDust(LinearBetaMUV.epochs_paper1()),
                r"EPOCHS Paper-1 $\beta$-$M_{\rm UV}$"),
+    "b14epochs": (BetaDust(SwitchZBetaMUV.bouwens14_epochs()),
+                  r"B14 ($z<8$); B14 $z=8$ slope, EPOCHS Paper-1 "
+                  r"$\beta(z)$ ($z\geq8$)"),
     "none": (NoDust(), "no dust"),
 }
 
@@ -1462,7 +1472,7 @@ def model_kwargs(args):
 
 
 #: Other accepted ``--dust`` names, mapped to the DUST_CHOICES key they mean.
-DUST_ALIASES = {"default": "bouwens14"}
+DUST_ALIASES = {"default": "b14epochs"}
 
 
 def dust_model(name):
@@ -3182,10 +3192,13 @@ def parse_args():
                          "straight line. With --joint the parameters evolve "
                          "with z. Default: constant sigma_UV")
     ap.add_argument("--dust", choices=(*DUST_CHOICES, *DUST_ALIASES),
-                    default="bouwens14",
-                    help="dust prescription: 'bouwens14' (Bouwens+14 "
-                         "beta-M_UV with Meurer+99; the halogal default, also "
-                         "accepted as 'default'), 'epochs' (EPOCHS Paper-1 "
+                    default="b14epochs",
+                    help="dust prescription: 'b14epochs' (Bouwens+14 at "
+                         "z < 8; at z >= 8 the Bouwens+14 z = 8 slope through "
+                         "the Paper-1 beta(M_UV=-19, z) and sigma_beta(z); "
+                         "with Meurer+99; also accepted as 'default'), "
+                         "'bouwens14' (Bouwens+14 beta-M_UV with Meurer+99; "
+                         "the halogal default), 'epochs' (EPOCHS Paper-1 "
                          "beta-M_UV fits with Meurer+99) or 'none' "
                          "(default: %(default)s)")
     ap.add_argument("--replot", action="store_true",
