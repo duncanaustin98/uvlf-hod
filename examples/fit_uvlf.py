@@ -401,14 +401,17 @@ FIXED_SHUNTOV = ("logMc", "b", "logMcut", "logMsat", "asat")
 OUTPUT_ROOT = REPO / "examples" / "outputs" / "EPOCHS_DR2_UVLF"
 
 
-def output_root(lit_names=()):
+def output_root(lit_names=(), z_tags=None):
     """Output folder named after the fitted data: ``EPOCHS_DR2_UVLF`` (the
     default, :data:`OUTPUT_ROOT`), or with literature sets e.g.
-    ``EPOCHS_DR2+Bowler17+Varadaraj23+Varadaraj26_UVLF``."""
+    ``EPOCHS_DR2+Bowler17+Varadaraj23+Varadaraj26_UVLF``. ``z_tags`` maps a
+    set fitted at only some of its redshifts to a tag of those, e.g.
+    ``{"Bouwens+21": "z2-6"}`` -> ``...+Bouwens21z2-6+...``."""
     if not lit_names:
         return OUTPUT_ROOT
+    z_tags = z_tags or {}
     return OUTPUT_ROOT.parent / ("EPOCHS_DR2+" + "+".join(
-        literature_tag(n) for n in lit_names) + "_UVLF")
+        literature_tag(n) + z_tags.get(n, "") for n in lit_names) + "_UVLF")
 
 
 #: Sampling names of the satellite HOD parameters (dropped without --satellites).
@@ -2880,6 +2883,23 @@ def literature_only_bins(extra, epochs_zs):
     return sorted(bins)
 
 
+def extra_lit_tags(extra):
+    """Folder tags of the sets of ``extra`` fitted at only some of their
+    redshifts: ``{"Bouwens+21": "z2-6"}`` for a run of consecutive tabulated
+    redshifts, else e.g. ``"z2+4+6"``. Sets at all their redshifts get none,
+    so their folders keep the plain name."""
+    tags = {}
+    for name, zs in extra.items():
+        tab = literature_redshifts(name)
+        if len(zs) == len(tab):
+            continue
+        i = [tab.index(z) for z in zs]
+        tags[name] = ("z" + (f"{zs[0]:g}-{zs[-1]:g}" if len(zs) > 2 and
+                             i == list(range(i[0], i[-1] + 1))
+                             else "+".join(f"{z:g}" for z in zs)))
+    return tags
+
+
 def extra_lit_at(extra, z):
     """The sets of ``extra`` (``{set name: [z, ...]}``) with a selected
     redshift within LIT_DZ_MAX of bin z."""
@@ -2988,7 +3008,7 @@ def run_joint(args):
             f"_const={'+'.join(args.no_evolve)}" if args.no_evolve else "") + (
             anchor_label(params))
         root = sampler_root(output_root(list(dict.fromkeys(
-            d["name"] for _, d in lit_all))), args)
+            d["name"] for _, d in lit_all)), extra_lit_tags(extra)), args)
         fixed_dir = root / JOINT_DIR / label
         base = "z=" + "+".join(f"{z:g}" for z in zs)
         print(f"Choosing the output folder in {fixed_dir}:")
