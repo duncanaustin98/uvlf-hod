@@ -188,14 +188,92 @@ class TestParametrization:
         assert out["b"] == pytest.approx(lin["b"])
         assert out["Mc"] == pytest.approx(lin["Mc"])
 
+    def test_powerlaw_own_pivot(self):
+        # logMc_0 fixed at its own pivot z = 7, logMc_1 free, while the
+        # other parameters stay normalised at z_pivot = 2
+        ps = ParameterSet([
+            Parameter("eps0_0", Uniform(0, 1)), Parameter("eps0_1", Uniform(-5, 5)),
+            Parameter("logMc_0", fixed=True, value=11.8),
+            Parameter("logMc_1", Uniform(-10, 10))])
+        mp = ModelParametrization("powerlaw", ps, z_pivot=2.0,
+                                  pivots={"logMc": 7.0})
+        assert mp.pivot_of("logMc") == 7.0 and mp.pivot_of("eps0") == 2.0
+        named = ps.to_dict([0.2, 1.0, 1.5])
+        assert np.log10(mp.params_for_redshift(named, 7.0)["Mc"]) == \
+            pytest.approx(11.8)
+        assert np.log10(mp.params_for_redshift(named, 12.5)["Mc"]) == \
+            pytest.approx(11.8 + 1.5 * np.log10(13.5 / 8.0))
+        assert mp.params_for_redshift(named, 2.0)["eps0"] == pytest.approx(0.2)
+        with pytest.raises(ValueError, match="unknown"):
+            ModelParametrization("powerlaw", pivots={"Mc": 7.0})
+        with pytest.raises(ValueError, match="powerlaw"):
+            ModelParametrization("fixed_z", pivots={"logMc": 7.0})
+
+    def test_linear_in_z_form(self):
+        # sigma_UV(10^10, z) = sigma_UV_0 + sigma_UV_d1pz [(1+z)/(1+z_p) - 1],
+        # with the mass slope constant in z (exponent fixed at 0)
+        ps = ParameterSet([
+            Parameter("sigma_UV_0", Uniform(0.3, 10)),
+            Parameter("sigma_UV_d1pz", Uniform(-1, 1)),
+            Parameter("dsigma_UV_dlogMh_0", Uniform(-2, 2)),
+            Parameter("dsigma_UV_dlogMh_1", fixed=True, value=0.0)])
+        mp = ModelParametrization("powerlaw", ps, z_pivot=7.0)
+        named = ps.to_dict([0.8, -0.05, -0.3])
+        for z in (7.0, 9.0, 12.5):
+            out = mp.params_for_redshift(named, z)
+            assert out["sigma_UV"] == pytest.approx(
+                0.8 - 0.05 * ((1 + z) / 8.0 - 1))
+            assert out["dsigma_UV_dlogMh"] == pytest.approx(-0.3)
+        with pytest.raises(ValueError, match="give one"):
+            ModelParametrization("powerlaw", ParameterSet([
+                Parameter("sigma_UV_0", Uniform(0, 1)),
+                Parameter("sigma_UV_1", Uniform(-5, 5)),
+                Parameter("sigma_UV_d1pz", Uniform(-1, 1))]))
+        with pytest.raises(ValueError, match="needs both"):
+            ModelParametrization("powerlaw", ParameterSet([
+                Parameter("sigma_UV_d1pz", Uniform(-1, 1))]))
+
+    def test_linear_in_z_log10_eps0_and_masses(self):
+        # log10 eps0(z) = log10 eps0_0 + eps0_d1pz [(1+z)/(1+z_p) - 1];
+        # log10 Mc likewise (logMc_0 fixed, at its own pivot z = 7); b linear
+        # in its value
+        ps = ParameterSet([
+            Parameter("eps0_0", Uniform(1e-6, 100)),
+            Parameter("eps0_d1pz", Uniform(-1, 1)),
+            Parameter("logMc_0", fixed=True, value=11.8),
+            Parameter("logMc_d1pz", Uniform(-1, 1)),
+            Parameter("b_0", Uniform(0.01, 1.14)),
+            Parameter("b_d1pz", Uniform(-1, 1))])
+        mp = ModelParametrization("powerlaw", ps, z_pivot=2.0,
+                                  pivots={"logMc": 7.0})
+        named = ps.to_dict([0.1, -0.1, 0.05, 0.6, 0.02])
+        for z in (7.0, 10.0):
+            out = mp.params_for_redshift(named, z)
+            x2, x7 = (1 + z) / 3.0 - 1, (1 + z) / 8.0 - 1
+            assert np.log10(out["eps0"]) == pytest.approx(-1.0 - 0.1 * x2)
+            assert np.log10(out["Mc"]) == pytest.approx(11.8 + 0.05 * x7)
+            assert out["b"] == pytest.approx(0.6 + 0.02 * x2)
+
+    def test_is_physical_slopes_and_scatter_floor(self):
+        mp = ModelParametrization("powerlaw", ParameterSet([
+            Parameter("b_0", Uniform(0.01, 1.14)),
+            Parameter("b_d1pz", Uniform(-1, 1))]))
+        good = {"eps0": 0.1, "Mc": 1e12, "a": 0.6, "b": 0.4, "sigma_UV": 0.5}
+        assert mp.is_physical(good)
+        assert not mp.is_physical({**good, "b": -0.1})
+        assert not mp.is_physical({**good, "a": 0.0})
+        # a sigma_UV line below zero is allowed only with a scatter floor
+        assert not mp.is_physical({**good, "sigma_UV": -0.2})
+        assert mp.is_physical({**good, "sigma_UV": -0.2}, sigma_floor=0.3)
+
     def test_powerlaw_needs_both_coefficients(self):
         with pytest.raises(ValueError, match="needs both"):
             ModelParametrization(
                 "powerlaw", ParameterSet([Parameter("eps0_0", Uniform(0, 1))]))
 
     def test_anchored_powerlaw_hits_anchors_and_stays_between(self):
-        # A(z) = A_zlo (A_zhi / A_zlo)^t, t = ln((1+z)/(1+z_lo)) /
-        # ln((1+z_hi)/(1+z_lo)): exact at the anchors, monotonic between.
+        # A(z) = A_zlo (A_zhi / A_zlo)^t, t = log10((1+z)/(1+z_lo)) /
+        # log10((1+z_hi)/(1+z_lo)): exact at the anchors, monotonic between.
         ps = ParameterSet([
             Parameter("b_zlo", Uniform(0, 1.14)),
             Parameter("b_zhi", Uniform(0, 1.14)),
@@ -786,11 +864,13 @@ class TestValidation:
     def test_unphysical_evolved_parameters_give_minus_inf(self):
         # sigma_UV(z) = -0.2 z + 0.74 < 0 at z = 5.4. Without the guard the
         # model returns a finite (meaningless) UVLF and a finite likelihood.
+        # (Only without a scatter floor: with one, the default since
+        # 2026-12-16, the model scatter stays positive whatever sigma_UV.)
         MUV, phi, sigma, _ = _make_uvlf_data()
         like = GaussianLikelihood(
             [Dataset.uvlf(z=5.4, MUV=MUV, phi=phi, sigma=sigma, label="u")],
             ModelParametrization("evolution"), catch_errors=False,
-            hmf_points=256)
+            hmf_points=256, model_kwargs={"sigma_min": 0.0})
         assert np.isfinite(like.log_likelihood({}))
         bad = {"d_sigmaUV_dz": -0.2}
         assert like.log_likelihood(bad) == -np.inf

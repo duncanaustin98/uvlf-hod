@@ -51,6 +51,18 @@ Three modes:
     ``logMc_0``, ``logMc_1``. For masses ``logM_0`` is ``log10 M`` at the pivot
     and ``logM_1`` the exponent of ``M``, i.e.
     ``log10 M(z) = logM_0 + logM_1 * log10((1 + z) / (1 + z_pivot))``.
+    A parameter may instead evolve linearly in (1 + z) about the pivot:
+    ``<x>_0`` (its value at the pivot) and ``<x>_d1pz`` give
+    ``A(z) = A_0 + A_d1pz * [(1 + z) / (1 + z_pivot) - 1]``, linear in
+    ``log10`` for the masses (``log10 M(z) = logM_0 + logM_d1pz *
+    [(1 + z) / (1 + z_pivot) - 1]``) and for ``eps0`` (``log10 eps0(z) =
+    log10 eps0_0 + eps0_d1pz * [(1 + z) / (1 + z_pivot) - 1]``, so eps0 stays
+    positive; :data:`LINEAR_IN_LOG10`). ``<x>_d1pz`` is the change of A from
+    the pivot to where 1 + z has doubled from 1 + z_pivot.
+    A parameter may have a pivot of its own (constructor argument
+    ``pivots``, e.g. ``{"logMc": 7.0}``): its ``<x>_0`` is then the value
+    at that redshift, whatever ``z_pivot`` is -- so ``<x>_0`` can be held
+    fixed at a given redshift while ``<x>_1`` is sampled.
     A parameter with neither coefficient follows the linear law of
     ``"evolution"`` mode (``d_<x>_dz``, ``C_<x>``; by default the published
     values), so some parameters can evolve as power laws while the rest track
@@ -59,9 +71,9 @@ Three modes:
     A parameter may instead be given by its values at two anchor redshifts
     ``z_lo < z_hi`` (constructor arguments): ``<x>_zlo`` = A(z_lo) and
     ``<x>_zhi`` = A(z_hi). It is the same power law, through those two points:
-    with ``t = ln((1+z)/(1+z_lo)) / ln((1+z_hi)/(1+z_lo))``,
+    with ``t = log10((1+z)/(1+z_lo)) / log10((1+z_hi)/(1+z_lo))``,
     ``A(z) = A_zlo * (A_zhi / A_zlo)**t``, whose exponent is
-    ``ln(A_zhi / A_zlo) / ln((1+z_hi)/(1+z_lo))`` (and, for masses,
+    ``log10(A_zhi / A_zlo) / log10((1+z_hi)/(1+z_lo))`` (and, for masses,
     ``log10 M(z) = logM_zlo + (logM_zhi - logM_zlo) * t``). As the law is
     monotonic in z, A(z) lies between its two anchor values for every
     ``z_lo <= z <= z_hi``: flat priors on the anchors that keep A physical
@@ -73,7 +85,7 @@ Three modes:
     ``<x>_ratio`` = A(z_hi) / A(z_lo): ``A(z) = A_zlo * ratio**t``, the same
     law. A prior on the ratio then sets the direction of the evolution: a
     ratio in (0, 1] makes A fall monotonically from z_lo to z_hi (exponent
-    ``ln(ratio) / ln((1+z_hi)/(1+z_lo)) <= 0``), and keeps A(z) within
+    ``log10(ratio) / log10((1+z_hi)/(1+z_lo)) <= 0``), and keeps A(z) within
     (0, A_zlo] over the whole range.
 
 The ``log10`` -> linear mass conversion lives **only** here, at the boundary
@@ -130,6 +142,10 @@ HOD_PARAM_SPEC = [
     ("sigma_UV_Mhi", "sigma_UV_Mhi", False, "d_sigmaUV_Mhi_dz",
      "C_sigmaUV_Mhi"),
 ]
+
+#: Non-log parameters whose linear-in-(1+z) form (``<x>_0``, ``<x>_d1pz``) acts
+#: on log10 of the value (the masses are sampled in log10 already).
+LINEAR_IN_LOG10 = ("eps0",)
 
 # Sampling names of the parameters sampled in log10 (the masses).
 _LOG_SAMPLE_NAMES = {spec[1] for spec in HOD_PARAM_SPEC if spec[2]}
@@ -197,6 +213,14 @@ def powerlaw_param_names():
     for _, sample_name, _, _, _ in HOD_PARAM_SPEC:
         names.extend(_powerlaw_names(sample_name))
     return names
+
+
+def linear_param_names():
+    """Sampling-space names of the linear form of ``powerlaw`` mode:
+    ``<x>_d1pz`` (dA/d[(1+z)/(1+z_pivot)], with ``<x>_0`` the value at the
+    pivot) per HOD
+    parameter."""
+    return [f"{sample_name}_d1pz" for _, sample_name, _, _, _ in HOD_PARAM_SPEC]
 
 
 def anchored_param_names():
@@ -285,6 +309,11 @@ class ModelParametrization:
     z_pivot : float, optional
         Pivot redshift of ``"powerlaw"`` mode, where ``A = A_0``. Default 0,
         i.e. ``A_0 * (1 + z)**A_1``.
+    pivots : dict, optional
+        ``{sampling name: pivot redshift}``: parameters of the
+        ``(<x>_0, <x>_1)`` form of ``"powerlaw"`` mode normalised at a
+        redshift other than ``z_pivot`` (e.g. ``{"logMc": 7.0}``). Default
+        none.
     z_lo, z_hi : float, optional
         Anchor redshifts of the two-anchor form of ``"powerlaw"`` mode
         (``<x>_zlo`` = A(z_lo), ``<x>_zhi`` = A(z_hi)); required, with
@@ -300,7 +329,8 @@ class ModelParametrization:
     _VALID_MODES = ("fixed_z", "evolution", "powerlaw")
 
     def __init__(self, mode, parameter_set=None, use_linear=True, defaults=None,
-                 z_pivot=0.0, z_lo=None, z_hi=None, sigma_anchors=False):
+                 z_pivot=0.0, z_lo=None, z_hi=None, sigma_anchors=False,
+                 pivots=None):
         if mode not in self._VALID_MODES:
             raise ValueError(
                 f"mode must be one of {self._VALID_MODES}, got {mode!r}"
@@ -309,6 +339,13 @@ class ModelParametrization:
         self.sigma_anchors = bool(sigma_anchors)
         self.use_linear = use_linear
         self.z_pivot = float(z_pivot)
+        self.pivots = {str(k): float(v) for k, v in (pivots or {}).items()}
+        known = {spec[1] for spec in HOD_PARAM_SPEC}
+        bad = sorted(set(self.pivots) - known)
+        if bad:
+            raise ValueError(f"pivots: unknown parameter name(s) {bad}")
+        if self.pivots and mode != "powerlaw":
+            raise ValueError("pivots only apply to mode 'powerlaw'")
         if (z_lo is None) != (z_hi is None):
             raise ValueError("give both z_lo and z_hi, or neither")
         if z_lo is not None and not float(z_lo) < float(z_hi):
@@ -330,13 +367,20 @@ class ModelParametrization:
         if self.mode == "fixed_z":
             return fixed_z_param_names()
         if self.mode == "powerlaw":
-            return (powerlaw_param_names() + anchored_param_names()
-                    + ratio_param_names() + evolution_param_names())
+            return (powerlaw_param_names() + linear_param_names()
+                    + anchored_param_names() + ratio_param_names()
+                    + evolution_param_names())
         return evolution_param_names()
+
+    def pivot_of(self, sample_name):
+        """Pivot redshift of ``sample_name``'s ``(<x>_0, <x>_1)`` power law:
+        its own (``pivots``) or ``z_pivot``."""
+        return self.pivots.get(sample_name, self.z_pivot)
 
     def _powerlaw_form(self, sample_name, available):
         """How a parameter evolves in ``powerlaw`` mode: ``"pivot"``
-        (``<x>_0``, ``<x>_1``), ``"anchored"`` (``<x>_zlo``, ``<x>_zhi``),
+        (``<x>_0``, ``<x>_1``), ``"linear"`` (``<x>_0``, ``<x>_d1pz``),
+        ``"anchored"`` (``<x>_zlo``, ``<x>_zhi``),
         ``"ratio"`` (``<x>_zlo``, ``<x>_ratio``) or ``None`` (the linear law),
         from the names in ``available`` (names or a dict) or ``defaults``.
         An incomplete or ambiguous set of names is an error."""
@@ -352,6 +396,18 @@ class ModelParametrization:
                     f"'{sample_name}' has its own exponent {exp} and the "
                     f"shared {SIGMA_SHARED_EXPONENT}; give one")
             exp = SIGMA_SHARED_EXPONENT
+        dz = f"{sample_name}_d1pz"
+        if has(exp) and has(dz):
+            raise ValueError(f"'{sample_name}' has both {exp} (power law) and "
+                             f"{dz} (linear in 1 + z); give one")
+        if has(dz):
+            if not has(amp):
+                raise ValueError(f"Linear evolution of '{sample_name}' needs "
+                                 f"both {amp} and {dz}")
+            if has(_anchored_names(sample_name)[0]):
+                raise ValueError(f"'{sample_name}' has both {amp}, {dz} and "
+                                 "its anchor values; give one form")
+            return "linear"
         if has(amp) != has(exp):
             raise ValueError(f"Power-law evolution of '{sample_name}' needs "
                              f"both {amp} and {exp}")
@@ -398,7 +454,7 @@ class ModelParametrization:
         """Every sampling-space name of one HOD_PARAM_SPEC entry."""
         _, sample, _, slope, offset = spec
         return {sample, slope, offset, *_powerlaw_names(sample),
-                *_anchored_names(sample), f"{sample}_ratio"}
+                f"{sample}_d1pz", *_anchored_names(sample), f"{sample}_ratio"}
 
     def validate(self, parameter_set):
         """Reject unknown parameter names and unresolvable required names.
@@ -510,12 +566,27 @@ class ModelParametrization:
                             val = math.inf
                     else:   # no power law through a non-positive anchor
                         val = math.nan
+            elif form == "linear":
+                amp, dz = (lookup(f"{sample_name}_0"),
+                           lookup(f"{sample_name}_d1pz"))
+                z_p = self.pivot_of(sample_name)
+                dz_term = dz * ((1.0 + z) / (1.0 + z_p) - 1.0)
+                if sample_name in LINEAR_IN_LOG10:   # log10 A linear in 1+z
+                    if amp > 0:
+                        try:
+                            val = amp * 10.0 ** dz_term
+                        except OverflowError:  # absurd slope; rejected
+                            val = math.inf
+                    else:
+                        val = math.nan
+                else:
+                    val = amp + dz_term
             elif form == "pivot":
                 amp_name, exp_name = _powerlaw_names(sample_name)
                 if self._shares_exponent(sample_name, named_params):
                     exp_name = SIGMA_SHARED_EXPONENT
                 amp, exponent = lookup(amp_name), lookup(exp_name)
-                ratio = (1.0 + z) / (1.0 + self.z_pivot)
+                ratio = (1.0 + z) / (1.0 + self.pivot_of(sample_name))
                 if is_log:   # log10 M = logM_0 + logM_1 * log10(ratio)
                     val = amp + exponent * math.log10(ratio)
                 else:
@@ -540,7 +611,7 @@ class ModelParametrization:
         return out
 
     @staticmethod
-    def is_physical(model_params):
+    def is_physical(model_params, sigma_floor=0.0):
         """Whether a per-redshift model parameter dict is physically valid.
 
         Requires every value to be finite and ``eps0``, ``sigma_UV`` and the
@@ -554,11 +625,17 @@ class ModelParametrization:
         ``sigma_UV`` is its value at the pivot mass, which must be positive;
         the slope ``dsigma_UV_dlogMh`` may take either sign (the model
         makes the scatter tend to 0 where the linear law would cross it).
+        With a scatter floor (``sigma_floor`` > 0, the model's ``sigma_min``)
+        the model scatter is positive whatever ``sigma_UV``, which may then
+        take any sign. The SFE slopes ``a`` and ``b`` must be positive (a
+        linear law in z can cross zero; the other forms cannot).
 
         Parameters
         ----------
         model_params : dict
             Output of :meth:`params_for_redshift`.
+        sigma_floor : float, optional
+            Floor of the model scatter (default 0: ``sigma_UV`` must be > 0).
 
         Returns
         -------
@@ -567,7 +644,9 @@ class ModelParametrization:
         for value in model_params.values():
             if not math.isfinite(value):
                 return False
-        for name in ("eps0", "sigma_UV", "Mc", "Mcut", "Msat"):
+        positive = ("eps0", "Mc", "Mcut", "Msat", "a", "b") + (
+            () if sigma_floor > 0 else ("sigma_UV",))
+        for name in positive:
             if name in model_params and not model_params[name] > 0:
                 return False
         return True
@@ -576,8 +655,10 @@ class ModelParametrization:
         if self.mode == "powerlaw":
             anchors = ("" if self.z_lo is None
                        else f", z_lo={self.z_lo:g}, z_hi={self.z_hi:g}")
+            own = "".join(f", pivot_{k}={v:g}"
+                          for k, v in sorted(self.pivots.items()))
             return (f"ModelParametrization(mode='powerlaw', "
-                    f"z_pivot={self.z_pivot:g}{anchors}"
+                    f"z_pivot={self.z_pivot:g}{own}{anchors}"
                     + (", sigma_anchors=True" if self.sigma_anchors else "")
                     + ")")
         return (f"ModelParametrization(mode='{self.mode}'"

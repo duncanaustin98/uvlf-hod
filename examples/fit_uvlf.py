@@ -46,17 +46,33 @@ Scatter (``--sigma-mh``): by default sigma_UV, the scatter in M_UV at fixed
 halo mass, is a constant (as in Shuntov+25). ``--sigma-mh`` makes it linear
 in log halo mass,
     sigma_UV(Mh) = sigma_UV + dsigma_UV_dlogMh * log10(Mh / 10^10.5 Msun),
-smoothed by a softplus, w ln(1 + exp(sigma_lin / w)) with w =
-halogal.config.SIGMA_SOFTPLUS_WIDTH (0.05 mag), so that it bends towards 0
-instead of crossing it (it equals the line wherever that is >> w). There
-is no floor.
+smoothed by a softplus, s + w ln(1 + exp((sigma_lin - s) / w)) with w =
+halogal.config.SIGMA_SOFTPLUS_WIDTH (0.05 mag), so that it bends towards the
+floor s = ``--sigma-min`` (default 0.3 mag, SIGMA_MIN) instead of crossing
+it (it equals the line wherever that is >> s + w).
+The floor applies to a constant sigma_UV too (passed through the same
+softplus), so the scatter in M_UV at fixed halo mass never falls below
+0.3 mag, approaching it smoothly. ``--sigma-min 0`` removes it (runs before
+2026-12-16, which had none: the scatter then tends to 0 with a slope, and
+a constant one is used as it is). A floor is recorded as ``"sigma_min"`` in
+the run settings and adds ``_sigmaMin=<s>`` to the folder name, and it is
+the lower bound of the flat prior on every scatter value, Uniform(s, 10)
+(Uniform(1e-3, 10) with no floor; ``--sigma-prior`` overrides both).
 ``sigma_UV`` is then the scatter at Mh = 10^10.5 Msun (the pivot,
-halogal.config.SIGMA_LOGMH_PIVOT) and the slope ``dsigma_UV_dlogMh``
-(mag/dex, flat prior in PRIORS) is fitted too, unless fixed with ``--fix
-dsigma_UV_dlogMh=VALUE``. With ``--joint`` both evolve with redshift like
-every other free parameter (``sigma_UV_0``, ``sigma_UV_1``,
-``dsigma_UV_dlogMh_0``, ``dsigma_UV_dlogMh_1``; ``--no-evolve
-dsigma_UV_dlogMh`` keeps the slope constant in z). Without ``--sigma-mh``
+halogal.config.SIGMA_LOGMH_PIVOT) and the slope
+``dsigma_UV_dlogMh`` (mag/dex, flat prior in PRIORS) is fitted too, unless
+fixed with ``--fix dsigma_UV_dlogMh=VALUE``. With ``--joint`` the scatter
+by default (``--sigma-evolution linear``) evolves linearly in 1 + z at
+fixed halo mass, with a slope constant in z:
+    sigma_UV(Mh, z) = sigma_UV_0 + dsigma_UV_dlogMh_0 * log10(Mh / 10^10.5)
+                      + sigma_UV_d1pz * [(1 + z) / (1 + z_p) - 1],
+sampling ``sigma_UV_0`` = sigma_UV(10^10.5 Msun, z_p) (sigma_UV prior),
+``sigma_UV_d1pz`` (SIGMA_D1PZ_PRIOR, mag) and ``dsigma_UV_dlogMh_0``
+(its exponent ``dsigma_UV_dlogMh_1`` fixed at 0); ``--no-evolve sigma_UV``
+makes sigma_UV(Mh) the same at every z. ``--sigma-evolution powerlaw``
+gives both their own power law in (1 + z) instead (``sigma_UV_0``,
+``sigma_UV_1``, ``dsigma_UV_dlogMh_0``, ``dsigma_UV_dlogMh_1``).
+Folders of the linear form get ``_linear=sigma_UV``. Without ``--sigma-mh``
 the slope is left out of the fit, the folders and the run settings
 altogether, so earlier runs resume as before; ``--sigma-mh`` runs go in
 ``..._sigmaMh`` folders and record ``"sigma_mh"`` in their run settings.
@@ -167,9 +183,29 @@ Usage (run as a script so multiprocessing works):
 
 ``--joint`` with a single bin runs the ordinary single-z fit (no evolution).
 
-Joint fit (``--joint``, two or more bins): all bins are fitted at once, each
-free parameter A evolving as a power law normalised at ``--z-pivot`` z_p
-(default 7, the lowest bin):
+Joint fit (``--joint``, two or more bins): all bins are fitted at once.
+With ``--evolution linear`` (opt-in; the default is ``--evolution
+powerlaw``, below) eps0, Mc and sigma_UV, when they evolve, are linear in
+1 + z about ``--z-pivot`` z_p (default 7, the lowest bin):
+    A(z) = A(z_p) + A_d1pz [(1 + z) / (1 + z_p) - 1],
+in log10 for eps0 and the masses (log10 eps0(z) = log10 eps0(z_p) +
+eps0_d1pz [(1+z)/(1+z_p) - 1]; log10 Mc(z) = 11.8 + logMc_d1pz [(1+z)/8 - 1]
+with ``--Mc-evolution fixed``), in the value for sigma_UV. The sampled
+coefficients are ``<x>_0`` = A(z_p), with the single-z prior of A (PRIORS),
+and ``<x>_d1pz`` = dA/d[(1+z)/(1+z_p)] ~ D1PZ_PRIOR (flat in [-10, 10]: the
+change of A from z_p to where 1 + z has doubled, e.g. 0.69 of it from z = 7
+to 12.5; ``--d1pz-prior LO HI`` for another range); ``--no-evolve NAME`` fixes
+``<x>_d1pz`` at 0. The scatter's mass slope (``--sigma-mh``) is constant in
+z. The SFE slopes keep their anchored forms (below): ``a`` through a(z_lo)
+and a(z_hi) (``--a-evolution anchored``), ``b`` through b(z_lo) and
+b(z_hi)/b(z_lo) (``--slope-evolution ratio``; ``--slope-evolution linear``
+gives b the linear form of the rest). Folders get ``_evo=linear``, e.g.
+``..._evo=linear_anchored=a_ratio=b_logMcz7=11.8``. The likelihood is -inf
+wherever eps0, a, b or a mass would be non-positive at a fitted z, and a
+sigma_UV line below the --sigma-min floor is held near it.
+
+By default (``--evolution powerlaw``; folders without ``_evo=linear``)
+each free parameter A evolves as a power law normalised at z_p:
     A(z) = A(z_p) * ((1 + z) / (1 + z_p))**A_1
 and, for the masses, log10 M(z) = log10 M(z_p) + logM_1 log10((1+z)/(1+z_p)).
 The sampled coefficients are ``<x>_0`` = A(z_p), with the single-z prior of
@@ -178,30 +214,38 @@ A (PRIORS), and ``<x>_1`` = the exponent, with EXPONENT_PRIOR (flat in
 resume or rebuild runs made before the default was widened, as the prior is
 part of the run settings). ``--no-evolve NAME`` keeps a free parameter constant in z (its
 exponent fixed at 0).
-The SFE slopes ``a`` and ``b``, when free, are by default (``--slope-evolution
-ratio``) given instead through their values at the lowest and highest fitted
-redshift, z_lo and z_hi: the same power law, through those two points,
+The SFE slopes ``a`` and ``b``, when free, are by default given instead
+through their values at the lowest and highest fitted redshift, z_lo and
+z_hi: the same power law, through those two points,
     A(z) = A(z_lo) * [A(z_hi) / A(z_lo)]**t,
-    t = ln((1+z)/(1+z_lo)) / ln((1+z_hi)/(1+z_lo)),
-i.e. exponent ln(A(z_hi)/A(z_lo)) / ln((1+z_hi)/(1+z_lo)).
-    a: ``a_zlo`` and ``a_zhi``, each with the single-z prior of a.
-    b: ``b_zlo``, with the single-z prior of b, and the ratio
-       ``b_ratio`` = b(z_hi) / b(z_lo) ~ Uniform(0, 1) (RATIO_PRIOR), so the
-       high-mass suppression (feedback) can only weaken with z.
+    t = log10((1+z)/(1+z_lo)) / log10((1+z_hi)/(1+z_lo)),
+i.e. exponent log10(A(z_hi)/A(z_lo)) / log10((1+z_hi)/(1+z_lo)).
+    a (``--a-evolution anchored``, the default): ``a_zlo`` = a(z_lo) and
+       ``a_zhi`` = a(z_hi), each with the single-z prior of a.
+    b (``--slope-evolution ratio``, the default): ``b_zlo``, with the
+       single-z prior of b, and the ratio ``b_ratio`` = b(z_hi) / b(z_lo) ~
+       Uniform(0, 1) (RATIO_PRIOR), so the high-mass suppression (feedback)
+       can only weaken with z.
 Being monotonic, the law keeps each slope inside its physical prior
-(0.01 <= a <= 1.5, 0.01 <= b < 1.14, see PRIORS) at every z between z_lo and z_hi,
-not only at the fitted bins. These runs go in ``..._anchored=a_ratio=b``
-folders (the names that are free). ``--slope-evolution anchored`` gives b
-the form of a (``b_zlo``, ``b_zhi``: no direction imposed), and
-``--slope-evolution pivot`` both slopes the (A(z_p), exponent) form of the
-other parameters, as in runs before 2026-11-30.
+(0.01 <= a <= 1.5, 0.01 <= b < 1.14, see PRIORS) at every z between z_lo
+and z_hi, not only at the fitted bins. These runs go in
+``..._anchored=a_ratio=b`` folders. ``--a-evolution pivot`` gives a the
+(a(z_p), exponent a_1) form of the other parameters instead;
+``--slope-evolution anchored`` gives b the form of a (``b_zlo``, ``b_zhi``:
+no direction imposed), and ``--slope-evolution pivot`` both slopes the
+(A(z_p), exponent) form, as in runs before 2026-11-30.
 The characteristic mass, when free (``--free logMc``), is by default
-(``--Mc-evolution anchored``) given the same way, through ``logMc_zlo`` and
-``logMc_zhi`` = log10 Mc at z_lo and z_hi, each with the single-z prior of
-logMc: Mc(z) = Mc(z_lo) [Mc(z_hi) / Mc(z_lo)]**t, i.e. log10 Mc linear in
-t, and inside its prior at every z between (folders ``..._anchored=logMc+a
-...``). ``--Mc-evolution pivot`` gives the (logMc at z_p, exponent) form of
-runs before 2026-12-02. Fixed parameters follow the Shuntov+25 linear evolution
+(``--Mc-evolution fixed``, since 2026-12-16) held at log10 Mc = 11.8 at
+z = 7 (``--Mc-fixed``; MC_FIXED_Z, whatever z_p) and evolves as
+Mc(z) = Mc(7) [(1+z)/8]**logMc_1, only the exponent ``logMc_1`` ~
+EXPONENT_PRIOR being sampled (folders ``..._logMcz7=11.8``); with
+``--no-evolve logMc`` Mc is held at 11.8 at every z (the exponent fixed at
+0), where earlier runs had a free constant Mc.
+``--Mc-evolution anchored`` gives it through ``logMc_zlo`` and ``logMc_zhi``
+= log10 Mc at z_lo and z_hi, each with the single-z prior of logMc (runs from
+2026-12-02 to 2026-12-16, folders ``..._anchored=logMc+a...``), and
+``--Mc-evolution pivot`` the free (logMc at z_p, exponent) form of runs
+before 2026-12-02. Fixed parameters follow the Shuntov+25 linear evolution
 (``--shuntov evo``), or are constant in z (a ``--shuntov`` bin, or
 ``--fix NAME=VALUE``). Outputs go to ``<data>_UVLF/joint_powerlaw/
 fixed=..._shuntov25_<shuntov>_dust=<dust>[_const=<no-evolve names>]/z=7+8+...[_n]/``:
@@ -337,7 +381,7 @@ from halogal.inference import (  # noqa: E402
     DynestySampler,
 )
 from halogal.inference.parametrization import (  # noqa: E402
-    HOD_PARAM_SPEC, sigma_line_at)
+    HOD_PARAM_SPEC, LINEAR_IN_LOG10, sigma_line_at)
 from halogal.config import SIGMA_ANCHOR_LOGMH  # noqa: E402
 from halogal.dust import (DEFAULT_DUST, BetaDust, LinearBetaMUV,  # noqa: E402
                           NoDust, SwitchZBetaMUV, resolve_dust)
@@ -387,6 +431,9 @@ PRIORS = {
     "logMc": Normal(11.5, 0.5),
     "a": Uniform(SLOPE_MIN, 1.5),
     "b": Uniform(SLOPE_MIN, SLOPE_B_MAX),
+    # sigma_UV and the anchors below: Uniform(1e-3, 10) with no scatter floor;
+    # with one (--sigma-min s > 0, default 0.3) param_priors raises the lower
+    # bound to s, as the model scatter never falls below it
     "sigma_UV": Uniform(1e-3, 10.0),
     # --sigma-mh only: d sigma_UV / d log10 Mh in mag/dex (sigma_UV is then
     # the scatter at Mh = 10^10.5 Msun). +-2 mag/dex changes the scatter by
@@ -429,6 +476,13 @@ SIGMA_SLOPE = "dsigma_UV_dlogMh"
 #: which drops sigma_UV and SIGMA_SLOPE instead).
 SIGMA_ANCHORS = ("sigma_UV_Mlo", "sigma_UV_Mhi")
 SIGMA_MH_CHOICES = ("slope", "anchors")
+#: The pivot mass recorded in the settings of --sigma-mh anchors runs (see
+#: sigma_mh_settings): the anchored line is independent of it.
+SIGMA_ANCHORS_RECORDED_PIVOT = 10.5
+#: Default floor of the scatter, approached smoothly (--sigma-min; the
+#: model's ``sigma_min``, see halogal.model.BaseHODModel.scatter): the
+#: halogal default. 0 is no floor, as in runs before 2026-12-16.
+from halogal.config import SIGMA_MIN  # noqa: E402
 
 
 def sigma_unused(spec):
@@ -469,7 +523,7 @@ def fit_names(spec):
 
 
 def fixed_spec(fix_args=(), free_args=(), satellites=False, sigma_mh=None,
-               sigma_prior=None):
+               sigma_prior=None, sigma_min=0.0):
     """Fixed parameters as ``{name: value or None}``, None = Shuntov+25 at z.
 
     Starts from :data:`FIXED_SHUNTOV`. Each item of ``fix_args`` is ``NAME``
@@ -481,9 +535,11 @@ def fixed_spec(fix_args=(), free_args=(), satellites=False, sigma_mh=None,
     parameters not used by ``sigma_mh`` (None: constant sigma_UV, the
     default; ``"slope"``; ``"anchors"``) are left out likewise
     (:func:`sigma_unused`); those used are free unless in ``fix_args``.
-    ``sigma_prior`` (``--sigma-prior LO HI``) is recorded on the spec for
-    the folder label (:func:`fixed_label`); the prior itself is set by
-    :func:`param_priors`.
+    ``sigma_prior`` (``--sigma-prior LO HI``) and ``sigma_min``
+    (``--sigma-min``; 0 = no floor, the default here so callers that do not
+    give it name folders as before) are recorded on the spec for the folder
+    label (:func:`fixed_label`); the prior itself is set by
+    :func:`param_priors`, the floor by :func:`model_kwargs`.
     """
     valid = [spec[1] for spec in HOD_PARAM_SPEC]
     spec = {n: None for n in FIXED_SHUNTOV}
@@ -540,6 +596,7 @@ def fixed_spec(fix_args=(), free_args=(), satellites=False, sigma_mh=None,
     out.satellites = satellites_on
     out.sigma_mh = sigma_mh
     out.sigma_prior = None if sigma_prior is None else tuple(sigma_prior)
+    out.sigma_min = float(sigma_min or 0.0)
     return out
 
 
@@ -556,7 +613,8 @@ def fixed_label(spec, source="evo", dust=None):
     ``--sigma-mh anchors``). With nothing fixed it is
     ``all_free[_dust=<dust>][_nosat][_sigmaMh...]``: no Shuntov+25 values are
     used, so the source is left out. A ``--sigma-prior LO HI`` adds
-    ``_sigmaPrior=<LO>-<HI>``.
+    ``_sigmaPrior=<LO>-<HI>``, then a scatter floor ``--sigma-min s > 0``
+    ``_sigmaMin=<s>``.
     """
     if spec:
         base = "fixed=" + "+".join(spec) + f"_shuntov25_{source}"
@@ -569,7 +627,9 @@ def fixed_label(spec, source="evo", dust=None):
             + {None: "", "slope": "_sigmaMh", "anchors": "_sigmaMh=anchors"}[
                 getattr(spec, "sigma_mh", None)]
             + ("" if sigma_prior is None else
-               f"_sigmaPrior={sigma_prior[0]:g}-{sigma_prior[1]:g}"))
+               f"_sigmaPrior={sigma_prior[0]:g}-{sigma_prior[1]:g}")
+            + (f"_sigmaMin={getattr(spec, 'sigma_min', 0.0):g}"
+               if getattr(spec, "sigma_min", 0.0) else ""))
 
 
 def _prior_record(prior):
@@ -627,6 +687,9 @@ def write_params(path, record, nwalkers=None):
         f.attrs["masses"] = record["masses"]
         for key in ("model", "z_pivot", "z_lo", "z_hi"):   # joint fits
             if key in record:
+                f.attrs[key] = record[key]
+        for key in record:   # joint fits: pivots of their own
+            if key.startswith("z_pivot_"):
                 f.attrs[key] = record[key]
         if nwalkers is not None:
             f.attrs["nwalkers"] = int(nwalkers)
@@ -794,6 +857,10 @@ for _n, _sym in _PL_SYMBOLS.items():
     LABELS[f"{_n}_0"] = (rf"$\log_{{10}}({_sym}/M_\odot)\,|_{{z_p}}$"
                          if _n.startswith("log") else rf"${_sym}\,|_{{z_p}}$")
     LABELS[f"{_n}_1"] = rf"${_sym}$ exponent"
+    LABELS[f"{_n}_d1pz"] = (   # slope per unit (1+z)/(1+z_p)
+        rf"${{\rm d}}\log_{{10}}{_sym}/{{\rm d}}\tilde{{z}}$"
+        if _n.startswith("log") or _n in LINEAR_IN_LOG10
+        else rf"${{\rm d}}{_sym}/{{\rm d}}\tilde{{z}}$")
     # two-anchor form (--slope-evolution anchored): values at the lowest
     # and highest fitted redshift
     for _end in ("lo", "hi"):
@@ -866,12 +933,19 @@ def param_priors(args=None):
     place of the default Gaussian) and ``--sigma-prior LO HI`` (a flat prior
     on every scatter value: sigma_UV, or the anchors sigma_UV_Mlo and
     sigma_UV_Mhi -- in joint fits on each of their values at z_p, or at z_lo
-    and z_hi) applied if given."""
+    and z_hi) applied if given. Without ``--sigma-prior``, a scatter floor
+    ``--sigma-min s`` > 0 raises the lower bound of those priors from 1e-3
+    to s (Uniform(s, 10)): below the floor the model scatter is ~s whatever
+    the value, so the likelihood would be flat there. ``args`` without
+    ``sigma_min`` (runs from before the floor) keep Uniform(1e-3, 10)."""
     priors = dict(PRIORS)
     lims = getattr(args, "logMc_prior", None)
     if lims is not None:
         priors["logMc"] = Uniform(*lims)
     lims = getattr(args, "sigma_prior", None)
+    floor = float(getattr(args, "sigma_min", 0.0) or 0.0)
+    if lims is None and floor > 0.0:
+        lims = (floor, PRIORS["sigma_UV"].high)
     if lims is not None:
         for name in ("sigma_UV", *SIGMA_ANCHORS):
             priors[name] = Uniform(*lims)
@@ -1466,9 +1540,12 @@ DUST_CHOICES = {
 
 
 def model_kwargs(args):
-    """Fixed model settings of the fit (``GaussianLikelihood.model_kwargs``)."""
-    return {"dust": dust_model(args.dust),
-            "satellites": args.satellites}
+    """Fixed model settings of the fit (``GaussianLikelihood.model_kwargs``):
+    dust, satellites and the scatter floor (``--sigma-min``), always given
+    explicitly as the model default is a floor of 0.3: ``args`` without
+    ``sigma_min`` (runs rebuilt from before the option) get 0, no floor."""
+    return {"dust": dust_model(args.dust), "satellites": args.satellites,
+            "sigma_min": float(getattr(args, "sigma_min", 0.0) or 0.0)}
 
 
 #: Other accepted ``--dust`` names, mapped to the DUST_CHOICES key they mean.
@@ -1960,7 +2037,15 @@ def run_settings(args, params, dataset):
     if not args.satellites:  # only recorded when off, so older runs match
         settings["satellites"] = False
     settings.update(sigma_mh_settings(args))
+    settings.update(sigma_min_settings(args))
     return json.loads(json.dumps(settings))  # normalise as stored
+
+
+def sigma_min_settings(args):
+    """Run-settings entry of a scatter floor (``--sigma-min`` > 0); empty
+    without one, so the settings of runs made before the option match."""
+    floor = float(getattr(args, "sigma_min", 0.0) or 0.0)
+    return {"sigma_min": floor} if floor else {}
 
 
 def sigma_mh_settings(args):
@@ -1972,7 +2057,12 @@ def sigma_mh_settings(args):
     from halogal.config import (SIGMA_ANCHOR_LOGMH, SIGMA_LOGMH_PIVOT,
                                 SIGMA_SOFTPLUS_WIDTH)
 
-    entry = {"logMh_pivot": SIGMA_LOGMH_PIVOT, "form": "softplus",
+    # anchors: the line through the two anchors does not depend on the
+    # pivot mass, which those runs recorded as 10.5 (the pivot until
+    # 2026-12-16); they keep that record so they resume and rebuild
+    pivot = (SIGMA_ANCHORS_RECORDED_PIVOT if args.sigma_mh == "anchors"
+             else SIGMA_LOGMH_PIVOT)
+    entry = {"logMh_pivot": pivot, "form": "softplus",
              "softplus_width": SIGMA_SOFTPLUS_WIDTH}
     if args.sigma_mh == "anchors":
         entry.update(parametrization="anchors",
@@ -2208,12 +2298,15 @@ def choose_run_dir(fixed_dir, base, settings, data, sampler="emcee"):
 # are constant in z (a --shuntov bin, or --fix NAME=VALUE). --no-evolve NAME
 # keeps a free parameter constant in z (exponent fixed at 0).
 #
-# The SFE slopes are by default (--slope-evolution ratio) given instead
-# through their values at the lowest and highest fitted redshift, z_lo and
-# z_hi: the same power law, through those two points, with exponent
-# ln(A(z_hi) / A(z_lo)) / ln((1+z_hi)/(1+z_lo)).
-#   ANCHORED_SLOPES (a): ``a_zlo``, ``a_zhi``, each with the single-z prior
-#       (PRIORS). The implied prior on the exponent peaks at 0.
+# The SFE slopes are by default given instead through their values at the
+# lowest and highest fitted redshift, z_lo and z_hi: the same power law,
+# through those two points, with exponent
+# log10(A(z_hi) / A(z_lo)) / log10((1+z_hi)/(1+z_lo)).
+#   ANCHORED_SLOPES (a with --a-evolution anchored, the default; b with
+#       --slope-evolution anchored): ``<x>_zlo`` = A(z_lo), ``<x>_zhi`` =
+#       A(z_hi), each with the single-z prior (PRIORS).
+#       The implied prior on the exponent peaks at 0 and, for a, is bounded
+#       by +-ln(1.5/0.01)/ln(13.5/8) ~ +-9.6 for z = 7-12.5.
 #   RATIO_SLOPES (b): ``b_zlo``, with the single-z prior, and the ratio
 #       ``b_ratio`` = b(z_hi) / b(z_lo), with RATIO_PRIOR = Uniform(0, 1):
 #       b can only fall with z (exponent <= 0), i.e. the high-mass
@@ -2222,24 +2315,36 @@ def choose_run_dir(fixed_dir, base, settings, data, sampler="emcee"):
 #       (b_zlo, b_zhi) has density ~ 1 / b_zlo over b_zhi <= b_zlo.
 # As the law is monotonic, A(z) lies inside its prior at every
 # z_lo <= z <= z_hi, not only at the fitted bins.
-# ``--slope-evolution anchored`` treats b like a (b_zlo, b_zhi; no
-# direction imposed); ``--slope-evolution pivot`` restores the (A_0, A_1)
-# form for both.
+# ``--a-evolution pivot`` gives a the (a_0 = a(z_p), exponent a_1 ~
+# EXPONENT_PRIOR) form instead; ``--slope-evolution anchored`` gives b the
+# two-value form (b_zlo, b_zhi; no direction imposed); ``--slope-evolution
+# pivot`` restores the (A_0, A_1) form for both slopes, whatever
+# --a-evolution.
 EXPONENT_PRIOR = Uniform(-10.0, 10.0)
 RATIO_PRIOR = Uniform(0.0, 1.0)
-ANCHORED_SLOPES = ("a", "b")   # b only with --slope-evolution anchored
+ANCHORED_SLOPES = ("a", "b")   # a with --a-evolution anchored, b with
+#                                --slope-evolution anchored
 RATIO_SLOPES = ("b",)
-SLOPE_EVOLUTION_CHOICES = ("ratio", "anchored", "pivot")
-# The characteristic mass, when free, is by default (--Mc-evolution
-# anchored) also given through its values at the lowest and highest fitted
-# redshift, ``logMc_zlo`` and ``logMc_zhi``, each with the single-z prior of
-# logMc: the same power law as a, M_c(z) = M_c(z_lo) [M_c(z_hi) /
-# M_c(z_lo)]^t, i.e. log10 M_c linear in t = ln((1+z)/(1+z_lo)) /
-# ln((1+z_hi)/(1+z_lo)), so it stays inside its prior at every z between.
-# ``--Mc-evolution pivot`` restores ``logMc_0`` (at z_p) and the exponent
-# ``logMc_1``, the form of runs before 2026-12-02.
+SLOPE_EVOLUTION_CHOICES = ("linear", "ratio", "anchored", "pivot")
+A_EVOLUTION_CHOICES = ("anchored", "pivot")
+# The characteristic mass, when free, is by default (--Mc-evolution fixed)
+# held at log10 Mc = MC_FIXED_LOGMC (--Mc-fixed) at z = MC_FIXED_Z, its own
+# pivot whatever z_p, and evolves as Mc(z) = Mc(MC_FIXED_Z) [(1+z) / (1 +
+# MC_FIXED_Z)]^logMc_1: logMc_0 is fixed and only the exponent logMc_1 ~
+# EXPONENT_PRIOR is sampled. --Mc-evolution anchored gives it through its
+# values at the lowest and highest fitted redshift, ``logMc_zlo`` and
+# ``logMc_zhi``, each with the single-z prior of logMc, i.e. log10 M_c
+# linear in t = log10((1+z)/(1+z_lo)) / log10((1+z_hi)/(1+z_lo)) (runs from
+# 2026-12-02 to 2026-12-16); --Mc-evolution pivot a free ``logMc_0`` (at z_p)
+# and ``logMc_1`` (runs before 2026-12-02). With --no-evolve logMc and
+# --Mc-evolution fixed, Mc is held at MC_FIXED_LOGMC at every z (logMc_0
+# fixed, logMc_1 = 0: nothing of Mc is sampled; the zero-exponent case of
+# the evolving model); with anchored or pivot, logMc_0 (at z_p) is free and
+# constant in z (runs before 2026-12-16).
 ANCHORED_MASSES = ("logMc",)
-MC_EVOLUTION_CHOICES = ("anchored", "pivot")
+MC_EVOLUTION_CHOICES = ("fixed", "anchored", "pivot")
+MC_FIXED_Z = 7.0
+MC_FIXED_LOGMC = 11.8
 # With --sigma-mh anchors the two sigma_UV anchors by default (--sigma-evolution
 # shared) are given at z_p and share one exponent, sigma_UV_1, so a flat
 # prior on them bounds sigma_UV only at z_p. --sigma-evolution anchored gives
@@ -2249,7 +2354,32 @@ MC_EVOLUTION_CHOICES = ("anchored", "pivot")
 # the anchors is too in log10 Mh, so sigma_UV(Mh, z) stays inside the prior
 # (e.g. --sigma-prior 1e-3 1.5) over the whole box SIGMA_ANCHOR_LOGMH x
 # [z_lo, z_hi]. Its mass slope then evolves with z too.
-SIGMA_EVOLUTION_CHOICES = ("shared", "anchored")
+SIGMA_EVOLUTION_CHOICES = ("shared", "anchored", "linear", "powerlaw")
+# Valid --sigma-evolution per scatter form, the first the default: anchors
+# (shared, anchored), --sigma-mh slope (linear, powerlaw), constant sigma_UV
+# (powerlaw, linear).
+SIGMA_EVOLUTION_FORMS = {"anchors": ("shared", "anchored"),
+                         "slope": ("linear", "powerlaw"),
+                         None: ("powerlaw", "linear")}
+# Redshift evolution of the joint fits (--evolution): 'powerlaw' (the
+# default) gives power laws in (1 + z). 'linear' (opt-in) makes eps0, Mc and
+# sigma_UV, when they evolve, linear in
+# 1 + z about the pivot z_p, A(z) = A(z_p) + A_d1pz [(1 + z)/(1 + z_p) - 1],
+# sampling ``<x>_0`` = A(z_p) (single-z prior) and ``<x>_d1pz`` (D1PZ_PRIOR,
+# --d1pz-prior). It acts on log10 for eps0 and the masses (log10 eps0(z) =
+# log10 eps0(z_p) + eps0_d1pz [(1+z)/(1+z_p) - 1]; log10 Mc likewise, from
+# 11.8 at z = 7 with --Mc-evolution fixed), on the value for sigma_UV (the
+# mass slope of a --sigma-mh scatter is constant in z). The SFE slopes keep
+# their anchored forms: a through --a-evolution (default a(z_lo), a(z_hi)),
+# b through --slope-evolution (default ratio: b(z_lo), b(z_hi)/b(z_lo)).
+EVOLUTION_CHOICES = ("linear", "powerlaw")
+#: Flat prior on the slopes A_d1pz of --evolution linear: the change of A (dex
+#: for eps0 and Mc, mag for sigma_UV) per unit (1 + z)/(1 + z_p), i.e. from
+#: z_p to where 1 + z has doubled; +-10 changes A by up to +-6.9 between
+#: z = 7 and 12.5
+D1PZ_PRIOR = Uniform(-10.0, 10.0)
+#: --sigma-evolution linear: flat prior on sigma_UV_d1pz (mag)
+SIGMA_D1PZ_PRIOR = D1PZ_PRIOR
 JOINT_DIR = "joint_powerlaw"   # subfolder of output_root() for joint fits
 JOINT_PLOT_KINDS = ("uvlf_residuals", "sfe_mhalo", "muv_mhalo", "galaxy_bias")
 
@@ -2301,6 +2431,16 @@ def shuntov_powerlaw(source, zs, z_pivot):
         out[f"{sample}_0"] = amp
         out[f"{sample}_1"] = (float(np.sum(x * y) / np.sum(x * x))
                               if np.any(x != 0) else 0.0)
+        # linear form: dA/d[(1+z)/(1+z_p)] (in log10 for the masses and
+        # eps0), least squares through the pivot
+        dzs = (1 + np.asarray(zs, float)) / (1 + z_pivot) - 1
+        if sample in LINEAR_IN_LOG10:
+            dy = (np.log10(vals / amp) if np.all(vals > 0) and amp > 0
+                  else np.zeros_like(dzs))
+        else:
+            dy = vals - amp
+        out[f"{sample}_d1pz"] = (float(np.sum(dzs * dy) / np.sum(dzs * dzs))
+                               if np.any(dzs != 0) else 0.0)
         out[f"{sample}_zlo"] = float(vals[np.argmin(zs)])
         out[f"{sample}_zhi"] = float(vals[np.argmax(zs)])
         out[f"{sample}_ratio"] = (
@@ -2311,8 +2451,10 @@ def shuntov_powerlaw(source, zs, z_pivot):
 
 def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
                            exponent_prior=None, priors=None,
-                           slope_evolution="ratio", mc_evolution="anchored",
-                           sigma_evolution="shared"):
+                           slope_evolution="ratio", mc_evolution="fixed",
+                           sigma_evolution="shared", a_evolution="anchored",
+                           mc_fixed=MC_FIXED_LOGMC, evolution="powerlaw",
+                           d1pz_prior=None):
     """ParameterSet of a joint power-law fit, and the role of each name.
 
     Free parameters (not in ``spec``): ``<x>_0`` with prior ``priors[x]``
@@ -2328,7 +2470,15 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
     min(zs) and max(zs) (see :func:`slope_form`): ``<x>_zlo`` and
     ``<x>_zhi``, both with prior ``priors[x]`` (anchored), or ``<x>_zlo``,
     with prior ``priors[x]``, and ``<x>_ratio`` = A(max zs) / A(min zs),
-    with RATIO_PRIOR (ratio). Fixed
+    with RATIO_PRIOR (ratio). With ``evolution="linear"``
+    (``--evolution linear``) the exponents ``<x>_1`` are replaced by the
+    slopes ``<x>_d1pz`` (dA/d[(1+z)/(1+z_p)], with ``d1pz_prior``, default D1PZ_PRIOR), and a
+    --sigma-mh slope is constant in z. (The default here is "powerlaw", so
+    callers rebuilding earlier runs get their forms.) A free logMc with
+    ``mc_evolution="fixed"``
+    gets ``logMc_0`` fixed at ``mc_fixed`` (log10 Mc at MC_FIXED_Z, its
+    own pivot: see :func:`joint_pivots`) and ``logMc_1`` with
+    EXPONENT_PRIOR. Fixed
     ones: their linear-law coefficients, the Shuntov+25 ones (``None`` in
     ``spec``) or slope 0 and the explicit value. Walkers start at
     :func:`shuntov_powerlaw` where inside the prior.
@@ -2347,6 +2497,11 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
                         and "sigma_UV" not in no_evolve)
     shared = anchors_mode and not sigma_z_anchored
     shared_used = False
+    # --sigma-evolution linear: sigma_UV linear in 1+z about z_p and its mass
+    # slope (if any) constant in z
+    sigma_linear = sigma_evolution == "linear" and not anchors_mode
+    linear_z = evolution == "linear"
+    d1pz_prior = D1PZ_PRIOR if d1pz_prior is None else d1pz_prior
     exp_prior = EXPONENT_PRIOR if exponent_prior is None else exponent_prior
     for _, sample, _, slope, offset in HOD_PARAM_SPEC:
         if sample not in fit_names(spec):
@@ -2365,7 +2520,7 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
         amp_prior = (PRIORS if priors is None else priors)[sample]
         form = ("anchored" if sigma_z_anchored and sample in SIGMA_ANCHORS
                 else slope_form(sample, slope_evolution, no_evolve,
-                                mc_evolution))
+                                mc_evolution, a_evolution))
         if form is not None:
             second = (f"{sample}_zhi", amp_prior) if form == "anchored" \
                 else (f"{sample}_ratio", RATIO_PRIOR)
@@ -2381,8 +2536,35 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
                                     value=start[amp] if ok else None))
             shared_used = True
             continue
-        for name, prior in ((amp, amp_prior), (exp, exp_prior)):
-            if name == exp and sample in no_evolve:
+        # the evolving coefficient: A_d1pz (--evolution linear) or the
+        # exponent of (1 + z); fixed at 0 for a parameter constant in z
+        if linear_z or (sigma_linear and sample == "sigma_UV"):
+            evo, evo_prior = f"{sample}_d1pz", d1pz_prior
+        else:
+            evo, evo_prior = exp, exp_prior
+        if (linear_z or sigma_linear) and sample == SIGMA_SLOPE:
+            # the mass slope of the scatter is constant in z
+            ok = np.isfinite(amp_prior.logpdf(start[amp]))
+            params.append(Parameter(amp, amp_prior,
+                                    value=start[amp] if ok else None))
+            params.append(Parameter(evo, fixed=True, value=0.0))
+            roles[evo] = (sample, "sigma_linear")
+            continue
+        if sample in ANCHORED_MASSES and mc_evolution == "fixed":
+            # the value at MC_FIXED_Z is fixed, only its evolution is free;
+            # with --no-evolve logMc that is 0 too (Mc constant)
+            params.append(Parameter(amp, fixed=True, value=float(mc_fixed)))
+            roles[amp] = (sample, "Mc_fixed")
+            if sample in no_evolve:
+                params.append(Parameter(evo, fixed=True, value=0.0))
+                roles[evo] = (sample, "no_evolve")
+            else:
+                ok = np.isfinite(evo_prior.logpdf(start[evo]))
+                params.append(Parameter(evo, evo_prior,
+                                        value=start[evo] if ok else None))
+            continue
+        for name, prior in ((amp, amp_prior), (evo, evo_prior)):
+            if name == evo and sample in no_evolve:
                 params.append(Parameter(name, fixed=True, value=0.0))
                 roles[name] = (sample, "no_evolve")
                 continue
@@ -2404,17 +2586,19 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
 
 
 def slope_form(sample, slope_evolution, no_evolve=(),
-               mc_evolution="anchored"):
+               mc_evolution="fixed", a_evolution="anchored"):
     """How free parameter ``sample`` of a joint fit evolves, if through its
     values at the lowest and highest fitted redshift: ``"anchored"``
     (``<x>_zlo``, ``<x>_zhi``), ``"ratio"`` (``<x>_zlo``, ``<x>_ratio``) or
-    ``None`` (``<x>_0``, ``<x>_1``) -- see ``--slope-evolution`` and, for
-    logMc, ``--Mc-evolution``."""
+    ``None`` (``<x>_0``, ``<x>_1``) -- see ``--slope-evolution``,
+    ``--a-evolution`` and, for logMc, ``--Mc-evolution``."""
     if sample in no_evolve:
         return None
     if sample in ANCHORED_MASSES:
         return "anchored" if mc_evolution == "anchored" else None
-    if slope_evolution == "pivot":
+    if sample == "a" and slope_evolution in ("linear", "ratio", "anchored"):
+        return "anchored" if a_evolution == "anchored" else None
+    if slope_evolution in ("pivot", "linear"):   # b: (b_0, b_1 or b_d1pz)
         return None
     if slope_evolution == "ratio" and sample in RATIO_SLOPES:
         return "ratio"
@@ -2433,17 +2617,51 @@ def ratio_names(params):
     return [n[:-len("_ratio")] for n in params.names if n.endswith("_ratio")]
 
 
-def anchor_label(params):
-    """Folder-label suffix of the anchored and ratio slopes in ``params``,
-    e.g. ``_anchored=a_ratio=b`` (empty if none)."""
-    return "".join(f"_{kind}={'+'.join(names)}" for kind, names in (
-        ("anchored", anchored_names(params)), ("ratio", ratio_names(params)))
-        if names)
+def mc_fixed_value(params):
+    """log10 Mc at MC_FIXED_Z of a joint fit with ``--Mc-evolution fixed``
+    (``logMc_0`` fixed; ``logMc_1`` free, or 0 with ``--no-evolve
+    logMc``), else None. (No other joint fit fixes ``logMc_0``: ``--fix
+    logMc`` fixes the linear-law coefficients.)"""
+    fixed = {p.name: p.value for p in params.fixed_params}
+    if "logMc_0" in fixed:
+        return float(fixed["logMc_0"])
+    return None
+
+
+def joint_pivots(params):
+    """Parameters of a joint fit normalised at a redshift of their own,
+    ``{name: z}`` (the ``pivots`` of ModelParametrization): logMc at
+    MC_FIXED_Z with ``--Mc-evolution fixed``, else none."""
+    return {} if mc_fixed_value(params) is None else {"logMc": MC_FIXED_Z}
+
+
+def linear_names(params):
+    """HOD sampling names linear in 1+z (``<x>_0``, ``<x>_d1pz``) in
+    ``params``."""
+    return [n[:-len("_d1pz")] for n in params.names if n.endswith("_d1pz")]
+
+
+def anchor_label(params, evolution="powerlaw"):
+    """Folder-label suffix of a joint fit: ``_evo=linear`` with
+    ``--evolution linear``, then the anchored and ratio parameters in
+    ``params``, e.g. ``_anchored=a_ratio=b``, then (power-law evolution
+    only) the parameters linear in 1+z (``_linear=sigma_UV``) and, with
+    ``--Mc-evolution fixed``, ``_logMcz7=11.8``. Empty for none. The default
+    ``evolution`` names earlier runs as they were."""
+    mc = mc_fixed_value(params)
+    linear_z = evolution == "linear"
+    return ("_evo=linear" if linear_z else "") + "".join(
+        f"_{kind}={'+'.join(names)}" for kind, names in (
+            ("anchored", anchored_names(params)),
+            ("ratio", ratio_names(params)),
+            ("linear", [] if linear_z else linear_names(params)))
+        if names) + ("" if mc is None else f"_logMcz{MC_FIXED_Z:g}={mc:g}")
 
 
 def joint_params_record(params, roles, zs, z_pivot, source):
     """JSON-ready record of a joint fit's fixed values and priors (layout of
-    :func:`params_record`, plus ``model`` and ``z_pivot``)."""
+    :func:`params_record`, plus ``model``, ``z_pivot`` and, for a parameter
+    with a pivot of its own, ``z_pivot_<name>``)."""
     import json
 
     def where(name):
@@ -2452,6 +2670,12 @@ def joint_params_record(params, roles, zs, z_pivot, source):
             return f"--fix {hod} (constant in z)"
         if method == "no_evolve":
             return f"--no-evolve {hod} (exponent 0)"
+        if method == "sigma_linear":
+            return ("--sigma-evolution linear (mass slope of sigma_UV "
+                    "constant in z)")
+        if method == "Mc_fixed":
+            return (f"--Mc-evolution fixed (log10 Mc at z = {MC_FIXED_Z:g}; "
+                    "exponent free)")
         return ("Shuntov+25 linear evolution" if source == "evo"
                 else f"Shuntov+25 z~{source[1:]} bin, constant in z")
 
@@ -2459,6 +2683,7 @@ def joint_params_record(params, roles, zs, z_pivot, source):
         "z": [float(z) for z in zs],
         "model": "powerlaw",
         "z_pivot": float(z_pivot),
+        **{f"z_pivot_{k}": v for k, v in joint_pivots(params).items()},
         **({"z_lo": float(min(zs)), "z_hi": float(max(zs))}
            if anchored_names(params) or ratio_names(params) else {}),
         "masses": "log10(M / Msun)",
@@ -2501,6 +2726,11 @@ def joint_run_settings(args, params, datasets, zs=None):
     if not args.satellites:  # only recorded when off, so older runs match
         settings["satellites"] = False
     settings.update(sigma_mh_settings(args))
+    settings.update(sigma_min_settings(args))
+    if getattr(args, "evolution", "powerlaw") == "linear":
+        settings["evolution"] = "linear"   # (absent: power laws, older runs)
+    if joint_pivots(params):   # only recorded when used, so older runs match
+        settings["pivots"] = joint_pivots(params)
     return json.loads(json.dumps(settings))
 
 
@@ -2570,8 +2800,9 @@ def plot_params_vs_z(result, like, zs, source, ref, path, n_draws=200,
             exp = "sigma_UV_1"
         anchored = f"{sample}_zlo" in result.names
         if not anchored:
-            ax.axvline(par.z_pivot, color="0.4", ls=":", lw=1,
-                       label=f"pivot $z_p={par.z_pivot:g}$")
+            zp = par.pivot_of(sample)
+            ax.axvline(zp, color="0.4", ls=":", lw=1,
+                       label=f"pivot $z_p={zp:g}$")
         if anchored:   # exponent derived from the two anchor values
             lo = result.samples[:, result.names.index(f"{sample}_zlo")]
             if model_of[sample][1]:   # log10 M: exponent of M itself
@@ -2591,6 +2822,12 @@ def plot_params_vs_z(result, like, zs, source, ref, path, n_draws=200,
             txt = (rf"exponent $= {q50:.2f}^{{+{q84 - q50:.2f}}}"
                    rf"_{{-{q50 - q16:.2f}}}$" "\n(from its values at "
                    rf"$z = {par.z_lo:g}, {par.z_hi:g}$)")
+        elif f"{sample}_d1pz" in result.names:
+            j = result.names.index(f"{sample}_d1pz")
+            q16, q50, q84 = np.percentile(result.samples[:, j], [16, 50, 84])
+            txt = (rf"slope $= {q50:.3f}^{{+{q84 - q50:.3f}}}"
+                   rf"_{{-{q50 - q16:.3f}}}$" "\n(linear in "
+                   rf"$(1+z)/(1+z_p)$)")
         elif exp in result.names:
             j = result.names.index(exp)
             q16, q50, q84 = np.percentile(result.samples[:, j], [16, 50, 84])
@@ -2810,7 +3047,10 @@ def make_joint_plots(result, burnin, chain_source, ctx):
         header=("EPOCHS-v2 UVLF, joint fit\n$z = "
                 + ", ".join(f"{z:g}" for z in zs) + "$"
                 + literature_line([x for z in zs for x in ctx["lit"][z]])
-                + "\n" + rf"power law in $(1+z)/(1+z_p)$, $z_p = {a.z_pivot:g}$"
+                + "\n" + (rf"linear in $z$ about $z_p = {a.z_pivot:g}$"
+                          if getattr(a, "evolution", "powerlaw") == "linear"
+                          else rf"power law in $(1+z)/(1+z_p)$, "
+                               rf"$z_p = {a.z_pivot:g}$")
                 + "".join(
                     f"\n{n}: values at $z = {min(zs):g}, {max(zs):g}$"
                     for n in anchored_names(result.parameter_set))
@@ -2818,6 +3058,12 @@ def make_joint_plots(result, burnin, chain_source, ctx):
                     f"\n{n}: value at $z = {min(zs):g}$, ratio "
                     rf"$z = {max(zs):g}$ / ${min(zs):g}$ in (0, 1]"
                     for n in ratio_names(result.parameter_set))
+                + ("" if mc_fixed_value(result.parameter_set) is None else
+                   rf"\n$\log_{{10}}(M_c/M_\odot) = "
+                   rf"{mc_fixed_value(result.parameter_set):g}$ at "
+                   rf"$z = {MC_FIXED_Z:g}$ (fixed),"
+                   + ("\nconstant in z" if "logMc" in a.no_evolve
+                      else "\nits exponent from there"))
                 + f"\nred: {ref} (power-law\napproximation over these z)"),
         fixed_txt="\n".join(joint_fixed_lines(spec, source, ref,
                                               a.no_evolve)))
@@ -2855,6 +3101,13 @@ def make_joint_plots(result, burnin, chain_source, ctx):
     return plot_convergence(chain_source, result.names, burnin,
                             a.outdir / "convergence.pdf",
                             check_every=a.check_every)
+
+
+def d1pz_prior(args):
+    """Prior of the slopes A_d1pz of ``--evolution linear``: ``--d1pz-prior LO
+    HI``, or :data:`D1PZ_PRIOR`."""
+    lims = getattr(args, "d1pz_prior", None)
+    return D1PZ_PRIOR if lims is None else Uniform(*lims)
 
 
 def exponent_prior(args):
@@ -2927,7 +3180,7 @@ def run_joint(args):
     """
     zs = args.redshifts
     spec = fixed_spec(args.fix, args.free, args.satellites, args.sigma_mh,
-                      args.sigma_prior)
+                      args.sigma_prior, args.sigma_min)
     evolving = [n for n in fit_names(spec) if n not in spec and n in PRIORS]
     if spec.sigma_mh == "anchors":   # one exponent for the whole sigma_UV
         evolving = [n for n in evolving if n not in SIGMA_ANCHORS] + (
@@ -2948,8 +3201,12 @@ def run_joint(args):
     print(f"Joint fit of z = {', '.join(f'{z:g}' for z in zs)}"
           + (f" (z = {', '.join(f'{z:g}' for z in lit_only)}: "
              "literature only)" if lit_only else "")
-          + ": free parameters evolve as A(z) = A(z_p) [(1+z)/(1+z_p)]^A_1, "
-          f"z_p = {args.z_pivot:g}")
+          + (": eps0, Mc and sigma_UV evolve linearly in 1+z, A(z) = A(z_p) "
+             "+ A_d1pz [(1+z)/(1+z_p) - 1] (log10 for eps0 and Mc), a and b "
+             "anchored, "
+             if args.evolution == "linear" else
+             ": free parameters evolve as A(z) = A(z_p) [(1+z)/(1+z_p)]^A_1, ")
+          + f"z_p = {args.z_pivot:g}")
 
     # datasets: one per bin, None for the literature-only bins; data_all
     # and fitted: the EPOCHS-v2 bins only
@@ -2988,9 +3245,14 @@ def run_joint(args):
         exponent_prior=exponent_prior(args), priors=param_priors(args),
         slope_evolution=args.slope_evolution,
         mc_evolution=args.mc_evolution,
-        sigma_evolution=args.sigma_evolution)
+        sigma_evolution=args.sigma_evolution,
+        a_evolution=args.a_evolution, mc_fixed=args.mc_fixed,
+        evolution=args.evolution, d1pz_prior=d1pz_prior(args))
     anchored, ratios = anchored_names(params), ratio_names(params)
-    print("Exponent prior (each evolving parameter"
+    if args.evolution == "linear":
+        print(f"Slope prior A_d1pz (each parameter linear in 1+z): "
+              f"{d1pz_prior(args)!r}")
+    print("Exponent prior (each power-law parameter"
           + (f" but {', '.join(anchored + ratios)}" if anchored + ratios
              else "") + "): " f"{exponent_prior(args)!r}")
     for n in anchored:
@@ -3000,6 +3262,12 @@ def run_joint(args):
         print(f"{n}: power law through {n}(z = {min(zs):g}), with the "
               f"single-z prior of {n}, and {n}(z = {max(zs):g}) = {n}_ratio "
               f"x {n}(z = {min(zs):g}), {n}_ratio ~ {RATIO_PRIOR!r}")
+    if mc_fixed_value(params) is not None:
+        print(f"logMc: log10 Mc = {mc_fixed_value(params):g} "
+              + ("at every z (fixed; --no-evolve logMc)"
+                 if "logMc" in args.no_evolve else
+                 f"at z = {MC_FIXED_Z:g} (fixed), Mc ~ "
+                 f"[(1+z)/{1 + MC_FIXED_Z:g}]^logMc_1"))
     print("Free: " + ", ".join(params.names))
     record = joint_params_record(params, roles, zs, args.z_pivot,
                                  args.shuntov)
@@ -3016,7 +3284,7 @@ def run_joint(args):
     if args.outdir is None:
         label = fixed_label(spec, args.shuntov, args.dust) + (
             f"_const={'+'.join(args.no_evolve)}" if args.no_evolve else "") + (
-            anchor_label(params))
+            anchor_label(params, args.evolution))
         root = sampler_root(output_root(list(dict.fromkeys(
             d["name"] for _, d in lit_all)), extra_lit_tags(extra)), args)
         fixed_dir = root / JOINT_DIR / label
@@ -3042,7 +3310,8 @@ def run_joint(args):
         epochs_datasets + [ds for ds, _ in lit_all],
         ModelParametrization("powerlaw", params, z_pivot=args.z_pivot,
                              z_lo=min(zs), z_hi=max(zs),
-                             sigma_anchors=spec.sigma_mh == "anchors"),
+                             sigma_anchors=spec.sigma_mh == "anchors",
+                             pivots=joint_pivots(params)),
         hmf_points=args.hmf_points,
         model_kwargs=model_kwargs(args))
     ctx = dict(args=args, like=like, zs=zs, ref=ref, spec=spec,
@@ -3183,7 +3452,8 @@ def parse_args():
     ap.add_argument("--sigma-mh", nargs="?", const="slope", default=None,
                     choices=SIGMA_MH_CHOICES,
                     help="mass-dependent scatter, linear in log10 Mh and "
-                         "smoothed to tend to 0 instead of crossing it. "
+                         "smoothed to tend to the floor --sigma-min "
+                         "instead of crossing it. "
                          "'slope' (the default with no value): sigma_UV at "
                          "10^10.5 Msun and the slope dsigma_UV_dlogMh "
                          "(mag/dex). 'anchors': sigma_UV_Mlo and "
@@ -3288,25 +3558,66 @@ def parse_args():
                          "(default Uniform(-10, 10)). Part of the run "
                          "settings: runs made with the earlier default need "
                          "--exponent-prior -5 5 to resume")
+    ap.add_argument("--evolution", choices=EVOLUTION_CHOICES, default=None,
+                    help="--joint: 'powerlaw' (default): power laws in "
+                         "(1+z) (eps0, Mc, sigma_UV: the value at z_p and "
+                         "an exponent ~ --exponent-prior; a and b as "
+                         "--a-evolution and --slope-evolution). 'linear': "
+                         "eps0, Mc and sigma_UV linear in 1+z about z_p, "
+                         "A(z_p) + A_d1pz [(1+z)/(1+z_p) - 1] (log10 for "
+                         "eps0 and Mc; the mass slope of a --sigma-mh "
+                         "scatter constant in z), with A_d1pz ~ "
+                         "--d1pz-prior (folders _evo=linear). "
+                         "'powerlaw' is "
+                         "the form of runs before 2026-12-16 (folders "
+                         "without _evo=linear)")
+    ap.add_argument("--d1pz-prior", dest="d1pz_prior", type=float, nargs=2,
+                    default=None, metavar=("LO", "HI"),
+                    help="--joint --evolution linear (or --sigma-evolution "
+                         "linear): flat prior of every "
+                         "slope A_d1pz, the change of A per unit "
+                         "(1+z)/(1+z_p) (default Uniform(-10, 10); dex for "
+                         "eps0 and Mc, mag for sigma_UV)")
     ap.add_argument("--slope-evolution", choices=SLOPE_EVOLUTION_CHOICES,
                     default=None,
-                    help="--joint: how the free SFE slopes a, b evolve "
-                         "(power laws through their values at the lowest and "
-                         "highest fitted z, so they stay physical at every z "
-                         "between). 'ratio' (default): a at both z, b at the "
-                         "lowest and b(z_hi)/b(z_lo) ~ Uniform(0, 1), so b "
-                         "can only fall with z; 'anchored': a and b each at "
-                         "both z, no direction imposed; 'pivot': A(z_p) and "
-                         "an exponent, like the other parameters (the form "
+                    help="--joint: how the free high-mass SFE slope b "
+                         "evolves (a: see --a-evolution). 'ratio' "
+                         "(default): b at the lowest fitted z and "
+                         "b(z_hi)/b(z_lo) ~ Uniform(0, 1), so b can only "
+                         "fall with z; 'anchored': b at the lowest and "
+                         "highest fitted z, no direction imposed (both "
+                         "keep b physical at every z between); 'linear' "
+                         "(--evolution linear only): b(z_p) + b_d1pz "
+                         "[(1+z)/(1+z_p) - 1]; 'pivot': "
+                         "b(z_p) and an exponent, and a too (the form "
                          "of runs before 2026-11-30)")
+    ap.add_argument("--a-evolution", dest="a_evolution",
+                    choices=A_EVOLUTION_CHOICES, default=None,
+                    help="--joint, a free: 'anchored' (default): a at "
+                         "the lowest and highest fitted z (a_zlo, a_zhi, "
+                         "each with the a prior), so a stays inside its "
+                         "prior at every z between; 'pivot': a(z_p) and an "
+                         "exponent a_1 with the exponent prior, "
+                         "a(z) = a(z_p) [(1+z)/(1+z_p)]^a_1. Ignored with "
+                         "--slope-evolution pivot")
     ap.add_argument("--Mc-evolution", dest="mc_evolution",
                     choices=MC_EVOLUTION_CHOICES, default=None,
-                    help="--joint, logMc free: 'anchored' (default) gives "
-                         "Mc through log10 Mc at the lowest and highest "
-                         "fitted z (logMc_zlo, logMc_zhi, each with the "
-                         "logMc prior), the same power law as a; 'pivot': "
-                         "logMc at z_p and an exponent (the form of runs "
-                         "before 2026-12-02)")
+                    help="--joint, logMc free: 'fixed' (default) holds "
+                         f"log10 Mc at z = {MC_FIXED_Z:g} at --Mc-fixed "
+                         f"(default {MC_FIXED_LOGMC:g}) and samples only "
+                         "the exponent logMc_1 (exponent prior), "
+                         f"Mc(z) = Mc({MC_FIXED_Z:g}) [(1+z)/"
+                         f"{1 + MC_FIXED_Z:g}]^logMc_1 (with --no-evolve "
+                         "logMc: Mc fixed at that value at every z); "
+                         "'anchored': log10 "
+                         "Mc at the lowest and highest fitted z (logMc_zlo, "
+                         "logMc_zhi, each with the logMc prior; runs from "
+                         "2026-12-02 to 2026-12-16); 'pivot': a free logMc "
+                         "at z_p and an exponent (runs before 2026-12-02)")
+    ap.add_argument("--Mc-fixed", dest="mc_fixed", type=float, default=None,
+                    metavar="LOGMC",
+                    help=f"--Mc-evolution fixed: log10(Mc/Msun) at z = "
+                         f"{MC_FIXED_Z:g} (default {MC_FIXED_LOGMC:g})")
     ap.add_argument("--logMc-prior", dest="logMc_prior", type=float,
                     nargs=2, default=None, metavar=("LO", "HI"),
                     help="flat prior Uniform(LO, HI) on log10(Mc/Msun) in "
@@ -3317,21 +3628,37 @@ def parse_args():
                          "before 2026-11-29, 10 14) to resume")
     ap.add_argument("--sigma-evolution", choices=SIGMA_EVOLUTION_CHOICES,
                     default=None,
-                    help="--joint --sigma-mh anchors: how the two sigma_UV "
-                         "anchors evolve. 'shared' (default): each at z_p, "
-                         "with one exponent sigma_UV_1 for the whole line; "
-                         "'anchored': each at the lowest and highest fitted "
-                         "z (sigma_UV_Mlo_zlo, _zhi, sigma_UV_Mhi_zlo, _zhi, "
-                         "each with the sigma_UV prior), so sigma_UV stays "
-                         "inside its prior at every z and Mh between the "
-                         "anchors")
+                    help="--joint: how sigma_UV evolves with z. With "
+                         "--sigma-mh (slope): 'linear' (default), "
+                         "sigma_UV(10^10.5 Msun) = sigma_UV_0 + sigma_UV_d1pz "
+                         "[(1+z)/(1+z_p) - 1] and the mass slope constant "
+                         "in z; "
+                         "'powerlaw': both a power law in (1+z). With "
+                         "--sigma-mh anchors: 'shared' (default): each "
+                         "anchor at z_p, with one exponent sigma_UV_1 for "
+                         "the whole line; 'anchored': each at the lowest "
+                         "and highest fitted z (sigma_UV_Mlo_zlo, _zhi, "
+                         "sigma_UV_Mhi_zlo, _zhi, each with the sigma_UV "
+                         "prior). Constant sigma_UV: 'powerlaw' (default) "
+                         "or 'linear'")
     ap.add_argument("--sigma-prior", dest="sigma_prior", type=float,
                     nargs=2, default=None, metavar=("LO", "HI"),
                     help="flat prior Uniform(LO, HI) on every scatter value "
                          "(sigma_UV, or the sigma_UV anchors; in joint fits "
                          "on each value at z_p, z_lo or z_hi) in place of "
-                         "Uniform(1e-3, 10), e.g. --sigma-prior 1e-3 1.5. "
+                         "Uniform(--sigma-min, 10) (Uniform(1e-3, 10) "
+                         "with --sigma-min 0), e.g. --sigma-prior 0.3 1.5. "
                          "Adds _sigmaPrior=LO-HI to the folder name")
+    ap.add_argument("--sigma-min", dest="sigma_min", type=float,
+                    default=None, metavar="SIGMA",
+                    help="floor of the scatter sigma_UV(Mh) in mag, "
+                         "approached smoothly by a softplus of width 0.05 "
+                         f"(default {SIGMA_MIN:g}; also for a constant "
+                         "sigma_UV). 0: no floor, as in runs before "
+                         "2026-12-16. Also the lower bound of the scatter "
+                         "priors, Uniform(SIGMA, 10), unless --sigma-prior. "
+                         "Part of the run settings; a floor "
+                         "adds _sigmaMin=SIGMA to the folder name")
     ap.add_argument("--no-evolve", action="append", default=[],
                     metavar="NAME",
                     help="--joint: keep free parameter NAME constant in z "
@@ -3366,7 +3693,7 @@ def parse_args():
                              f"z. For single-z fits use --lit {name}")
     args = ap.parse_args()
     args.redshifts = parse_redshifts(args.z)
-    # one name per dust model, so --dust default and --dust bouwens14 share
+    # one name per dust model, so --dust default and --dust b14epochs share
     # an output folder
     args.dust = DUST_ALIASES.get(args.dust, args.dust)
     if args.lit:
@@ -3415,12 +3742,27 @@ def parse_args():
         ap.error("--no-evolve only applies to --joint fits")
     if args.slope_evolution is not None and not args.joint:
         ap.error("--slope-evolution only applies to --joint fits")
+    if args.evolution is not None and not args.joint:
+        ap.error("--evolution only applies to --joint fits")
+    if args.evolution is None:
+        args.evolution = "powerlaw"
     if args.slope_evolution is None:
         args.slope_evolution = "ratio"
+    if args.slope_evolution == "linear" and args.evolution != "linear":
+        ap.error("--slope-evolution linear needs --evolution linear")
     if args.mc_evolution is not None and not args.joint:
         ap.error("--Mc-evolution only applies to --joint fits")
     if args.mc_evolution is None:
-        args.mc_evolution = "anchored"
+        args.mc_evolution = "fixed"
+    if args.a_evolution is not None and not args.joint:
+        ap.error("--a-evolution only applies to --joint fits")
+    if args.a_evolution is None:
+        args.a_evolution = "anchored"
+    if args.mc_fixed is not None and not (args.joint
+                                          and args.mc_evolution == "fixed"):
+        ap.error("--Mc-fixed only applies to --joint --Mc-evolution fixed")
+    if args.mc_fixed is None:
+        args.mc_fixed = MC_FIXED_LOGMC
     if args.exponent_prior is not None:
         if not args.joint:
             ap.error("--exponent-prior only applies to --joint fits")
@@ -3430,19 +3772,43 @@ def parse_args():
     if args.logMc_prior is not None and not (
             args.logMc_prior[0] < args.logMc_prior[1]):
         ap.error("--logMc-prior LO HI needs LO < HI")
+    forms = SIGMA_EVOLUTION_FORMS[args.sigma_mh]
+    if args.joint and args.evolution == "linear":
+        # sigma_UV is linear in 1+z like eps0 and Mc; the two-anchor scatter has
+        # only power-law forms
+        if args.sigma_mh == "anchors":
+            ap.error("--sigma-mh anchors has only power-law redshift forms: "
+                     "use --sigma-mh slope (linear in 1+z with --evolution "
+                     "linear) or --evolution powerlaw")
+        forms = ("linear",)
     if args.sigma_evolution is not None:
-        if not (args.joint and args.sigma_mh == "anchors"):
-            ap.error("--sigma-evolution only applies to --joint fits with "
-                     "--sigma-mh anchors")
+        if not args.joint:
+            ap.error("--sigma-evolution only applies to --joint fits")
+        if args.sigma_evolution not in forms:
+            ap.error(f"--sigma-evolution {args.sigma_evolution}: with "
+                     + (f"--sigma-mh {args.sigma_mh}" if args.sigma_mh
+                        else "a constant sigma_UV")
+                     + f" choose one of {', '.join(forms)}")
         if args.sigma_evolution == "anchored" and "sigma_UV" in args.no_evolve:
             ap.error("--sigma-evolution anchored evolves sigma_UV with z; "
                      "--no-evolve sigma_UV already keeps both anchors "
                      "constant in z (and so inside their prior)")
     if args.sigma_evolution is None:
-        args.sigma_evolution = "shared"
+        args.sigma_evolution = forms[0]
+    if args.d1pz_prior is not None:
+        if not (args.joint and (args.evolution == "linear"
+                                or args.sigma_evolution == "linear")):
+            ap.error("--d1pz-prior only applies to --joint fits with "
+                     "--evolution linear or --sigma-evolution linear")
+        if not args.d1pz_prior[0] < 0.0 < args.d1pz_prior[1]:
+            ap.error("--d1pz-prior LO HI needs LO < 0 < HI")
     if args.sigma_prior is not None and not (
             0.0 <= args.sigma_prior[0] < args.sigma_prior[1]):
         ap.error("--sigma-prior LO HI needs 0 <= LO < HI")
+    if args.sigma_min is None:
+        args.sigma_min = SIGMA_MIN
+    if not args.sigma_min >= 0.0:
+        ap.error("--sigma-min needs SIGMA >= 0")
     if args.ns_slices is not None:
         if args.ns_slices < 1:
             ap.error("--ns-slices must be a positive integer")
@@ -3464,7 +3830,7 @@ def run_redshift(args):
     """
     z = args.z
     spec = fixed_spec(args.fix, args.free, args.satellites, args.sigma_mh,
-                      args.sigma_prior)
+                      args.sigma_prior, args.sigma_min)
 
     shuntov = shuntov25_values(z, args.shuntov)
     ref = shuntov_label(args.shuntov)
@@ -4031,9 +4397,14 @@ def main():
           + ("; each anchor at the lowest and highest z "
              "(--sigma-evolution anchored)"
              if args.joint and args.sigma_evolution == "anchored" else "")
+          + ("; sigma_UV linear in 1+z about z_p, its mass slope constant in "
+             "z (--sigma-evolution linear)"
+             if args.joint and args.sigma_evolution == "linear" else "")
           + (f"; prior Uniform({args.sigma_prior[0]:g}, "
              f"{args.sigma_prior[1]:g}) (--sigma-prior)"
-             if args.sigma_prior is not None else ""))
+             if args.sigma_prior is not None else "")
+          + (f"; floor {args.sigma_min:g} mag, approached smoothly "
+             "(--sigma-min)" if args.sigma_min else "; no floor"))
     if args.joint:
         _sigterm_to_keyboardinterrupt()
         try:

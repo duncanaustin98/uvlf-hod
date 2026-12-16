@@ -58,6 +58,11 @@ class GaussianLikelihood:
         self.catch_errors = catch_errors
         self.hmf_points = hmf_points
         self.model_kwargs = dict(model_kwargs or {})
+        from ..config import SIGMA_MIN
+        # the scatter floor of the models built here (their sigma_min, or the
+        # model default), for is_physical
+        self._sigma_floor = float(self.model_kwargs.get("sigma_min",
+                                                        SIGMA_MIN) or 0.0)
         self._validate()
         # Lazily constructed per process; see _ensure_setup / __getstate__.
         self._bins = None
@@ -146,7 +151,8 @@ class GaussianLikelihood:
             model_params = self.parametrization.params_for_redshift(
                 named_params, z
             )
-            if not self.parametrization.is_physical(model_params):
+            if not self.parametrization.is_physical(
+                    model_params, sigma_floor=getattr(self, "_sigma_floor", 0.0)):
                 raise _NonFinite()
             for d in b["datasets"]:
                 model = d.predict(b["obs"], model_params)
@@ -243,7 +249,8 @@ class GaussianLikelihood:
         out = {}
         for z, b in self._bins.items():
             mp = self.parametrization.params_for_redshift(named_params, z)
-            if not self.parametrization.is_physical(mp):
+            if not self.parametrization.is_physical(
+                    mp, sigma_floor=getattr(self, "_sigma_floor", 0.0)):
                 raise ValueError(
                     f"Unphysical model parameters at z={z:g}: {mp}"
                 )

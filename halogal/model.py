@@ -673,6 +673,11 @@ class BaseHODModel(HMRModel):
         ``sigma + sigma_slope * (log10 Mh - SIGMA_LOGMH_PIVOT)``, softened to
         tend to 0 instead of crossing it (see :meth:`scatter`). Default 0
         (constant scatter).
+    sigma_min : float, optional
+        Floor of the scatter, approached smoothly (see :meth:`scatter`):
+        the scatter tends to ``sigma_min`` instead of 0, also for a constant
+        scatter. Default ``config.SIGMA_MIN`` (0.3); 0 gives no floor (the
+        behaviour before 2026-12-16).
     **kwargs
         Extra HMR arguments (e.g. ``dust`` for :class:`UVHMRModel`).
 
@@ -682,6 +687,8 @@ class BaseHODModel(HMRModel):
         Satellite HOD parameters
     satellites : bool
         Whether satellites are included
+    sigma_min : float
+        Floor of the scatter (0: none)
     """
 
     _sigma_name = None
@@ -694,11 +701,14 @@ class BaseHODModel(HMRModel):
 
     def __init__(self, z, eps0=None, Mc=None, a=None, b=None,
         sigma=None, Mcut=None, Msat=None, asat=None, satellites=True,
-        sigma_slope=None, **kwargs):
-        from .config import DEFAULT_HOD_PARAMS
+        sigma_slope=None, sigma_min=None, **kwargs):
+        from .config import DEFAULT_HOD_PARAMS, SIGMA_MIN
 
         super().__init__(z, eps0=eps0, Mc=Mc, a=a, b=b, **kwargs)
         self.satellites = bool(satellites)
+        self.sigma_min = float(SIGMA_MIN if sigma_min is None else sigma_min)
+        if not self.sigma_min >= 0.0:
+            raise ValueError(f"sigma_min must be >= 0, got {sigma_min!r}")
 
         setattr(self, self._sigma_name,
                 sigma if sigma is not None
@@ -716,7 +726,8 @@ class BaseHODModel(HMRModel):
         """Names of all parameters accepted by :meth:`update_parameters`."""
         return super().param_names() + (cls._sigma_name,
                                         cls._sigma_slope_name(),
-                                        *cls._SAT_PARAMS, 'satellites')
+                                        *cls._SAT_PARAMS, 'satellites',
+                                        'sigma_min')
 
     @classmethod
     def _sigma_slope_name(cls):
@@ -743,16 +754,19 @@ class BaseHODModel(HMRModel):
         with ``sigma`` the scatter parameter (e.g. ``sigma_UV``) and
         ``slope`` its halo-mass slope (e.g. ``dsigma_UV_dlogMh``), passed
         through a softplus of width ``w = SIGMA_SOFTPLUS_WIDTH``
-        (``halogal.config``, 0.05)::
+        (``halogal.config``, 0.05) above the floor ``s = sigma_min``::
 
-            sigma(Mh) = w * ln(1 + exp(L(Mh) / w))
+            sigma(Mh) = s + w * ln(1 + exp((L(Mh) - s) / w))
 
-        so it follows the line where ``L >> w``, bends over smoothly where
-        the line approaches zero, and tends to 0 (as ``w * exp(L / w)``)
-        where the line is negative, instead of crossing zero. There is no
-        floor. With a zero slope (the default) it is the constant ``sigma``
-        (returned as a scalar, exactly as before mass-dependent scatter
-        existed).
+        so it follows the line where ``L - s >> w``, bends over smoothly
+        where the line approaches the floor, and tends to ``s`` (as
+        ``s + w * exp((L - s) / w)``) where the line is below it, instead of
+        crossing it. At ``L = s`` it is ``s + w ln 2``. The default floor is
+        ``config.SIGMA_MIN`` (0.3). With ``s = 0`` it tends to 0, and with a
+        zero slope it is then the
+        constant ``sigma`` (returned as a scalar, exactly as before
+        mass-dependent scatter existed); with ``s > 0`` a constant scatter
+        is passed through the same softplus (a scalar too).
 
         Parameters
         ----------
@@ -765,15 +779,19 @@ class BaseHODModel(HMRModel):
             Scatter, in the units of the selection variable
         """
         slope = self._sigma_slope
-        if not slope:
+        floor = getattr(self, "sigma_min", 0.0)
+        if not slope and not floor:
             return self._sigma
         from .config import SIGMA_LOGMH_PIVOT, SIGMA_SOFTPLUS_WIDTH as w
+        if not slope:   # constant scatter above a floor: a scalar
+            return float(floor + w * np.logaddexp(0.0,
+                                                  (self._sigma - floor) / w))
         dlogm = np.log10(np.asarray(Mh, dtype=float)) - SIGMA_LOGMH_PIVOT
         line = self._sigma + slope * dlogm
         # logaddexp(0, t) = ln(1 + e^t) without overflow. The smallest
         # positive float is not a physical floor: it only stops N_cen
-        # dividing 0 by 0 if e^(L/w) underflows (L < -37 mag).
-        return np.maximum(w * np.logaddexp(0.0, line / w),
+        # dividing 0 by 0 if e^(L/w) underflows (L < -37 mag) with no floor.
+        return np.maximum(floor + w * np.logaddexp(0.0, (line - floor) / w),
                           np.finfo(float).tiny)
 
     @abstractmethod
@@ -909,13 +927,17 @@ class BaseHODModel(HMRModel):
                 setattr(self, name, kwargs[name])
         if 'satellites' in kwargs:
             self.satellites = bool(kwargs['satellites'])
+        if 'sigma_min' in kwargs:
+            self.sigma_min = float(kwargs['sigma_min'])
 
     def __repr__(self):
         slope = (f", {self._sigma_slope_name()}={self._sigma_slope:.3g}"
                  if self._sigma_slope else "")
+        floor = (f", sigma_min={self.sigma_min:g}"
+                 if getattr(self, "sigma_min", 0.0) else "")
         return (f"{type(self).__name__}(z={self.z}, eps0={self.eps0:.3f}, "
                 f"Mc={self.Mc:.2e}, a={self.a:.2f}, b={self.b:.2f}, "
-                f"{self._sigma_name}={self._sigma:.2f}{slope})")
+                f"{self._sigma_name}={self._sigma:.2f}{slope}{floor})")
 
     def __str__(self):
         s = f"{type(self).__name__} at z={self.z}\n"
@@ -932,6 +954,9 @@ class BaseHODModel(HMRModel):
             s += (f"  {self._sigma_slope_name()} = {self._sigma_slope:.3g} "
                   f"{self._sigma_unit}/dex (scatter given at "
                   f"log10 Mh = {SIGMA_LOGMH_PIVOT:g})\n")
+        if getattr(self, "sigma_min", 0.0):
+            s += (f"  (scatter floor sigma_min = {self.sigma_min:g} "
+                  f"{self._sigma_unit}, approached smoothly)\n")
         s += f"  Mcut = {self.Mcut:.2e} M_sun\n"
         s += f"  Msat = {self.Msat:.2e} M_sun\n"
         s += f"  asat = {self.asat:.2f}\n"

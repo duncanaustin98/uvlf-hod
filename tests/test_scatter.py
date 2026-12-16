@@ -4,6 +4,10 @@
     sigma(Mh) = w ln(1 + exp(L / w)),   w = SIGMA_SOFTPLUS_WIDTH,
 
 and its redshift dependence through the inference parametrization.
+
+These test the law without a floor (``sigma_min = 0``, the behaviour before
+the default floor ``config.SIGMA_MIN`` = 0.3): the fixture below sets it for
+every model built here. The floor is tested in test_scatter_floor.py.
 """
 
 import numpy as np
@@ -21,6 +25,12 @@ MH = np.logspace(9, 13, 50)
 MUV = np.linspace(-22, -17, 6)
 PIVOT = 10.0**SIGMA_LOGMH_PIVOT
 W = SIGMA_SOFTPLUS_WIDTH
+
+
+@pytest.fixture(autouse=True)
+def no_scatter_floor(monkeypatch):
+    """Models built in this module default to no scatter floor."""
+    monkeypatch.setattr("halogal.config.SIGMA_MIN", 0.0)
 
 
 def softplus(line):

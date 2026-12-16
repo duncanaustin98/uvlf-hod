@@ -4,6 +4,23 @@
 
 ### Added
 
+- **Linear-in-(1+z) evolution of the joint fits** (`fit_uvlf.py
+  --evolution linear`, opt-in; the default stays `--evolution powerlaw`):
+  eps0, Mc and sigma_UV, when they
+  evolve, are `A(z_p) + A_d1pz [(1 + z)/(1 + z_p) - 1]` (`<x>_0`,
+  `<x>_d1pz`, flat `--d1pz-prior`, default U(-10, 10)), in log10 for eps0
+  and Mc and in the value for sigma_UV; the scatter's mass slope is
+  constant in z. `a` stays anchored at z_lo and z_hi and `b` given by
+  b(z_lo) and b(z_hi)/b(z_lo) (`--slope-evolution linear` gives b the
+  linear form). Folders get `_evo=linear` and the run settings
+  `"evolution": "linear"`.
+  `ModelParametrization`'s linear form is now `<x>_d1pz` (it was `<x>_dz`,
+  linear in z, which no run used), linear in log10 for eps0 too
+  (`parametrization.LINEAR_IN_LOG10`).
+- **`ModelParametrization.is_physical(..., sigma_floor=0)`** rejects
+  non-positive `a` and `b`, and accepts a non-positive sigma_UV line when
+  the model has a scatter floor (the likelihood passes its `sigma_min`).
+
 - **`LinearBetaMUV.bouwens14_slope_epochs_norm()`**: the Bouwens+14 z = 8
   beta-M_UV slope (-0.15) through the EPOCHS Paper-1 beta(M_UV = -19, z) fit,
   with the Paper-1 sigma_beta(z).
@@ -74,6 +91,46 @@
   (`--Mc-evolution anchored`). `--Mc-evolution pivot` restores the earlier
   (`logMc_0`, `logMc_1`) form. The params-vs-z plot now quotes the right
   exponent for a mass given at two redshifts.
+- **Linear z evolution of the scatter** (2026-12-16): `sigma_UV` of a
+  mass-dependent scatter stays its value at 10^10.5 Msun
+  (`config.SIGMA_LOGMH_PIVOT`; briefly 10 on 2026-12-16, which no run
+  used). `ModelParametrization`
+  has a linear form in `powerlaw` mode, `A(z) = A_0 + A_d1pz [(1 + z) /
+  (1 + z_p) - 1]` (`<x>_0`, `<x>_d1pz`). `fit_uvlf.py --joint --sigma-mh
+  slope` uses it by default (`--sigma-evolution linear`): `sigma_UV_0`
+  (sigma_UV at 10^10.5 Msun, z_p), `sigma_UV_d1pz` ~ U(-10, 10) and a mass
+  slope constant in z
+  (`dsigma_UV_dlogMh_0`); `--sigma-evolution powerlaw` gives the earlier
+  power laws. Folders get `_linear=sigma_UV`. The model-grid scripts now
+  use `--sigma-mh slope` instead of `--sigma-mh anchors`.
+- **Scatter floor** (2026-12-16): HOD models take `sigma_min`, default
+  `config.SIGMA_MIN` = 0.3. The scatter tends smoothly to it instead of 0,
+  `sigma(Mh) = s + w ln(1 + exp((L(Mh) - s) / w))` (w = 0.05), for a
+  mass-dependent and a constant scatter alike; `sigma_min=0` gives the
+  earlier behaviour. `fit_uvlf.py --sigma-min` (default 0.3) passes it to
+  the model, records it as `sigma_min` in the run settings and adds
+  `_sigmaMin=<s>` to the folder name; runs without the entry are rebuilt
+  with no floor. The floor is also the lower bound of the flat prior on
+  `sigma_UV` (and the `sigma_UV_Mlo` / `sigma_UV_Mhi` anchors):
+  `Uniform(0.3, 10)` by default, `Uniform(1e-3, 10)` with `--sigma-min 0`;
+  `--sigma-prior` overrides it. `tests/test_scatter_floor.py`.
+- `ModelParametrization(..., pivots={"logMc": 7.0})`: a `powerlaw`-mode
+  parameter of the (`<x>_0`, `<x>_1`) form can be normalised at a redshift
+  of its own instead of `z_pivot` (`pivot_of(name)`).
+- `fit_uvlf.py --joint` (2026-12-16): new default for `logMc`, and an
+  option for `a`.
+  - `--a-evolution anchored` (default, unchanged): `a` through `a_zlo` =
+    a(z_lo) and `a_zhi` = a(z_hi). `--a-evolution pivot` gives the plain
+    power law `a(z) = a_0 [(1+z)/(1+z_p)]^a_1`, with `a_1` sampled directly
+    (EXPONENT_PRIOR).
+  - `--Mc-evolution fixed` (default): `log10 Mc` is held at 11.8 at z = 7
+    (`--Mc-fixed`; its own pivot whatever `--z-pivot`) and only the exponent
+    `logMc_1` (EXPONENT_PRIOR) is sampled. Recorded as `z_pivot_logMc` in
+    params.h5 and `pivots` in the run settings; folders get
+    `_logMcz7=<value>`. With `--no-evolve logMc`, Mc is held at that value
+    at every z (`logMc_1` = 0) instead of being a free constant.
+    `--Mc-evolution anchored` restores the previous default (and `anchored`
+    or `pivot` the free constant Mc with `--no-evolve logMc`).
 - `fit_uvlf.py`: the default prior on `logMc` is now Gaussian,
   `Normal(11.5, 0.5)` (on each of `logMc_zlo`, `logMc_zhi` in joint fits).
   `--logMc-prior LO HI` gives a flat prior instead (`8 14` for the earlier

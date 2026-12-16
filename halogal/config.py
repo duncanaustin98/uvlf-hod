@@ -115,7 +115,14 @@ DEFAULT_HOD_PARAMS = {
 # Where L >> w, sigma = L (to within w * exp(-L / w)); where L << 0, sigma
 # ~ w * exp(L / w) -> 0; the switch-over is a few w wide. ``sigma`` (e.g.
 # sigma_UV) is the scatter at Mh = 10**SIGMA_LOGMH_PIVOT (exactly so for
-# sigma >> w). Only applied when the slope is non-zero.
+# sigma >> w). A line given by two anchors (below) is the same whatever the
+# pivot. Only applied when the slope is non-zero, or with a floor: models
+# take ``sigma_min`` (default SIGMA_MIN), and then
+#   sigma(Mh) = sigma_min + w * ln(1 + exp((L - sigma_min) / w)),
+# which tends to sigma_min instead of 0 (also for a constant scatter).
+# SIGMA_MIN is the default floor (since 2026-12-16; 0 gives the earlier
+# behaviour: no floor, a constant scatter used as it is).
+SIGMA_MIN = 0.3
 SIGMA_LOGMH_PIVOT = 10.5
 SIGMA_SOFTPLUS_WIDTH = 0.05
 # Alternatively (halogal.inference, sigma_anchors=True) the line is given by
