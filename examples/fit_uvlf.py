@@ -24,13 +24,20 @@ Dust (``--dust``, see :data:`DUST_CHOICES` and ``halogal.dust``):
                         dbeta/dM_UV and sigma_beta linear in z about z = 7),
                         with Meurer+99
     --dust b14epochs    Bouwens+14 + EPOCHS Paper-1, with Meurer+99
-                        (SwitchZBetaMUV.bouwens14_epochs): at z < 8 the
-                        Bouwens+14 relation (as --dust bouwens14); at z >= 8
-                        the Bouwens+14 z = 8 slope dbeta/dM_UV = -0.15 (a
-                        straight line, no faint-end flattening) through the
-                        Paper-1 beta(M_UV=-19, z), with the Paper-1
-                        sigma_beta(z) (held constant above z = 13.5). The
-                        default here; ``--dust default`` is an alias
+                        (SwitchZBetaMUV.bouwens14_epochs(z_switch=7)): at
+                        z < 7 the Bouwens+14 relation (as --dust bouwens14);
+                        at z >= 7 the Bouwens+14 z = 7 slope dbeta/dM_UV =
+                        -0.20 (a straight line, no faint-end flattening)
+                        through the Paper-1 beta(M_UV=-19, z), with the
+                        Paper-1 sigma_beta(z) (held constant above z = 13.5).
+                        The default; ``--dust default`` is an alias. Until
+                        2026-12-16 the same law switched at z = 8 (with the
+                        z = 8 slope, -0.15): that is now --dust b14epochsz8,
+                        and run folders named ``dust=b14epochs`` from before
+                        then (without ``_sigmaMin=``) used it
+    --dust b14epochsz8  the b14epochs law switching at z = 8 (Bouwens+14
+                        z = 8 slope, -0.15, from z = 8); the default before
+                        2026-12-16
     --dust none         no dust
 Satellites are off by default (``--no-satellites``, centrals only): the
 satellite HOD (``logMcut``, ``logMsat``, ``asat``) is dropped from the model
@@ -1532,9 +1539,16 @@ DUST_CHOICES = {
     "bouwens14": (DEFAULT_DUST, r"Bouwens+14 $\beta$-$M_{\rm UV}$"),
     "epochs": (BetaDust(LinearBetaMUV.epochs_paper1()),
                r"EPOCHS Paper-1 $\beta$-$M_{\rm UV}$"),
-    "b14epochs": (BetaDust(SwitchZBetaMUV.bouwens14_epochs()),
-                  r"B14 ($z<8$); B14 $z=8$ slope, EPOCHS Paper-1 "
-                  r"$\beta(z)$ ($z\geq8$)"),
+    # the default (since 2026-12-16): Bouwens+14 below z = 7, from z = 7
+    # its z = 7 slope through the EPOCHS Paper-1 beta(M_UV = -19, z)
+    "b14epochs": (BetaDust(SwitchZBetaMUV.bouwens14_epochs(z_switch=7.0)),
+                  r"B14 ($z<7$); B14 $z=7$ slope, EPOCHS Paper-1 "
+                  r"$\beta(z)$ ($z\geq7$)"),
+    # the same switching at z = 8: 'b14epochs' before 2026-12-16 (folders
+    # dust=b14epochs without _sigmaMin=); kept so those runs rebuild
+    "b14epochsz8": (BetaDust(SwitchZBetaMUV.bouwens14_epochs(z_switch=8.0)),
+                    r"B14 ($z<8$); B14 $z=8$ slope, EPOCHS Paper-1 "
+                    r"$\beta(z)$ ($z\geq8$)"),
     "none": (NoDust(), "no dust"),
 }
 
@@ -3464,9 +3478,12 @@ def parse_args():
     ap.add_argument("--dust", choices=(*DUST_CHOICES, *DUST_ALIASES),
                     default="b14epochs",
                     help="dust prescription: 'b14epochs' (Bouwens+14 at "
-                         "z < 8; at z >= 8 the Bouwens+14 z = 8 slope through "
-                         "the Paper-1 beta(M_UV=-19, z) and sigma_beta(z); "
-                         "with Meurer+99; also accepted as 'default'), "
+                         "z < 7; at z >= 7 the Bouwens+14 z = 7 slope, -0.20, "
+                         "through the Paper-1 beta(M_UV=-19, z) and "
+                         "sigma_beta(z); with Meurer+99; also accepted as "
+                         "'default'), 'b14epochsz8' (the same switching at "
+                         "z = 8 with the z = 8 slope: 'b14epochs' before "
+                         "2026-12-16), "
                          "'bouwens14' (Bouwens+14 beta-M_UV with Meurer+99; "
                          "the halogal default), 'epochs' (EPOCHS Paper-1 "
                          "beta-M_UV fits with Meurer+99) or 'none' "

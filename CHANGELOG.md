@@ -4,6 +4,15 @@
 
 ### Added
 
+- **`fit_uvlf.py --dust b14epochs` now switches at z = 7**
+  (`SwitchZBetaMUV.bouwens14_epochs(z_switch=7)`): Bouwens+14 below z = 7;
+  from z = 7 the Bouwens+14 z = 7 slope (-0.20) through the EPOCHS Paper-1
+  beta(M_UV = -19, z), with the Paper-1 sigma_beta(z). It stays the default
+  `--dust`. The previous law (switch at z = 8, slope -0.15) is
+  `--dust b14epochsz8`; `dust=b14epochs` folders from before 2026-12-16
+  (without `_sigmaMin=`) used it, and their stored settings name it, so a
+  resume under the new law is refused. The halogal default dust is
+  unchanged.
 - **Linear-in-(1+z) evolution of the joint fits** (`fit_uvlf.py
   --evolution linear`, opt-in; the default stays `--evolution powerlaw`):
   eps0, Mc and sigma_UV, when they
