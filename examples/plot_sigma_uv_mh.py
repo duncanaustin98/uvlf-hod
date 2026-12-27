@@ -67,7 +67,8 @@ def main():
     par = ModelParametrization("powerlaw", z_pivot=s["z_pivot"],
                                z_lo=min(zs), z_hi=max(zs),
                                sigma_anchors=anchors,
-                               pivots=s.get("pivots"))
+                               pivots=s.get("pivots"),
+                               knee_vcirc=s.get("Mc_evolution") == "vcirc")
 
     logmh = np.linspace(8.5, 13.0, 181)
     Mh = 10 ** logmh

@@ -4,6 +4,16 @@
 
 ### Added
 
+- **`fit_uvlf.py --Mc-evolution vcirc`** (`ModelParametrization(...,
+  knee_vcirc=True)`): the redshift exponent of the SFE knee is derived
+  instead of sampled, `Mc(z) = Mc(7) [(1+z)/8]^gamma` with
+  `gamma = eps0_1 / a - 3/2`, so that the low-mass efficiency depends on halo
+  circular velocity alone (`eps ~ v_c^(3a)`, `v_c ~ Mh^(1/3) (1+z)^(1/2)`).
+  If a evolves, a(z) enters gamma at each z. log10 Mc(7) is held at
+  `--Mc-fixed` (11.8). Opt-in: needs `--free logMc`, a free eps0 and
+  power-law evolution; folders get `_Mc=vcirc` and the run settings
+  `"Mc_evolution": "vcirc"`. `ModelParametrization.knee_exponent(named, z)`
+  returns gamma.
 - **`fit_uvlf.py --dust b14epochs` now switches at z = 7**
   (`SwitchZBetaMUV.bouwens14_epochs(z_switch=7)`): Bouwens+14 below z = 7;
   from z = 7 the Bouwens+14 z = 7 slope (-0.20) through the EPOCHS Paper-1

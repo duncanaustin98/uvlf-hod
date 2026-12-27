@@ -209,6 +209,67 @@ class TestParametrization:
         with pytest.raises(ValueError, match="powerlaw"):
             ModelParametrization("fixed_z", pivots={"logMc": 7.0})
 
+    @staticmethod
+    def _vcirc(a_params, **kwargs):
+        ps = ParameterSet([
+            Parameter("eps0_0", Uniform(0, 1)),
+            Parameter("eps0_1", Uniform(-10, 10)),
+            Parameter("logMc_0", fixed=True, value=11.8), *a_params])
+        return ps, ModelParametrization(
+            "powerlaw", ps, z_pivot=2.0, z_lo=2.0, z_hi=12.5,
+            pivots={"logMc": 7.0}, knee_vcirc=True, **kwargs)
+
+    def test_knee_vcirc_constant_a(self):
+        # Mc(z) = Mc(7) [(1+z)/8]^(eps0_1 / a - 3/2)
+        ps, mp = self._vcirc([Parameter("a_0", Uniform(0.01, 1.5)),
+                              Parameter("a_1", fixed=True, value=0.0)])
+        for eps_1, a in ((1.2, 0.6), (0.0, 0.8), (-0.5, 0.4)):
+            named = ps.to_dict([0.2, eps_1, a])
+            gamma = eps_1 / a - 1.5
+            for z in (2.0, 7.0, 12.5):
+                assert mp.knee_exponent(named, z) == pytest.approx(gamma)
+                assert np.log10(mp.params_for_redshift(named, z)["Mc"]) == \
+                    pytest.approx(11.8 + gamma * np.log10((1 + z) / 8.0))
+
+    @pytest.mark.parametrize("a_hi", [0.6, 1.1])
+    def test_knee_vcirc_low_mass_sfe_depends_on_vc_only(self, a_hi):
+        # the point of the relation: far below the knee, haloes of equal
+        # v_c ~ Mh^(1/3) (1+z)^(1/2) have eps = 2 eps0(7) (v_c/v_0)^(3 a(z)),
+        # v_0 that of the knee at z = 7; the same at every z for constant a
+        from halogal.model import UVHMRModel
+        ps, mp = self._vcirc([Parameter("a_zlo", Uniform(0.01, 1.5)),
+                              Parameter("a_zhi", Uniform(0.01, 1.5))])
+        named = ps.to_dict([0.2, 0.9, 0.6, a_hi])
+        eps0_7 = mp.params_for_redshift(named, 7.0)["eps0"]
+        x = 1e-2   # v_c / v_0
+        for z in (2.0, 7.0, 12.5):
+            p = mp.params_for_redshift(named, z)
+            Mh = 10 ** 11.8 * x ** 3 * ((1 + z) / 8.0) ** -1.5
+            eps = UVHMRModel(z=z, eps0=p["eps0"], Mc=p["Mc"], a=p["a"],
+                             b=p["b"]).star_formation_efficiency(Mh)
+            assert eps == pytest.approx(2 * eps0_7 * x ** (3 * p["a"]),
+                                        rel=1e-3)
+
+    def test_knee_vcirc_rejects_bad_input(self):
+        a = [Parameter("a_0", Uniform(-1, 1.5)),
+             Parameter("a_1", fixed=True, value=0.0)]
+        ps, mp = self._vcirc(a)
+        assert not mp.is_physical(
+            mp.params_for_redshift(ps.to_dict([0.2, 1.0, -0.1]), 9.0))
+        assert not mp.is_physical(   # overflowing Mc
+            mp.params_for_redshift(ps.to_dict([0.2, 10.0, 1e-3]), 12.5))
+        with pytest.raises(ValueError, match="logMc_0 only"):
+            self._vcirc([*a, Parameter("logMc_1", Uniform(-1, 1))])
+        with pytest.raises(ValueError, match="needs the power-law form"):
+            ModelParametrization("powerlaw", ParameterSet([
+                Parameter("logMc_0", Uniform(10, 13))]), knee_vcirc=True)
+        with pytest.raises(ValueError, match="powerlaw"):
+            ModelParametrization("fixed_z", knee_vcirc=True)
+        # without Mc coefficients: the linear (published) law, as before
+        lin = ModelParametrization("evolution").params_for_redshift({}, 9.0)
+        assert ModelParametrization("powerlaw", knee_vcirc=True)\
+            .params_for_redshift({}, 9.0)["Mc"] == pytest.approx(lin["Mc"])
+
     def test_linear_in_z_form(self):
         # sigma_UV(10^10, z) = sigma_UV_0 + sigma_UV_d1pz [(1+z)/(1+z_p) - 1],
         # with the mass slope constant in z (exponent fixed at 0)

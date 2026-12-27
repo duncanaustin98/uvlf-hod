@@ -252,7 +252,21 @@ EXPONENT_PRIOR being sampled (folders ``..._logMcz7=11.8``); with
 = log10 Mc at z_lo and z_hi, each with the single-z prior of logMc (runs from
 2026-12-02 to 2026-12-16, folders ``..._anchored=logMc+a...``), and
 ``--Mc-evolution pivot`` the free (logMc at z_p, exponent) form of runs
-before 2026-12-02. Fixed parameters follow the Shuntov+25 linear evolution
+before 2026-12-02. ``--Mc-evolution vcirc`` samples nothing of Mc: its
+exponent follows from the low-mass SFE,
+    Mc(z) = Mc(7) [(1+z)/8]**gamma,  gamma = eps0_1 / a - 3/2,
+with log10 Mc(7) = 11.8 (``--Mc-fixed``) as in ``fixed``. This is feedback set
+by the circular velocity: below the knee eps ~ eps0 (Mh/Mc)**a, and with
+v_c ~ Mh**(1/3) (1+z)**(1/2) this is a function of v_c alone, ~ v_c**(3a),
+only for that gamma. If a evolves, a(z) enters gamma at each z. eps0 must be
+free; with ``--no-evolve eps0``, gamma = -3/2 (a knee at fixed v_c) whatever a.
+It needs ``--free logMc`` and power-law evolution (folders
+``..._logMcz7=11.8_Mc=vcirc``):
+
+    python examples/fit_uvlf.py --z all --joint --free logMc --free b \\
+        --sigma-mh --Mc-evolution vcirc --no-evolve b --no-evolve sigma_UV
+
+Fixed parameters follow the Shuntov+25 linear evolution
 (``--shuntov evo``), or are constant in z (a ``--shuntov`` bin, or
 ``--fix NAME=VALUE``). Outputs go to ``<data>_UVLF/joint_powerlaw/
 fixed=..._shuntov25_<shuntov>_dust=<dust>[_const=<no-evolve names>]/z=7+8+...[_n]/``:
@@ -2354,9 +2368,11 @@ A_EVOLUTION_CHOICES = ("anchored", "pivot")
 # --Mc-evolution fixed, Mc is held at MC_FIXED_LOGMC at every z (logMc_0
 # fixed, logMc_1 = 0: nothing of Mc is sampled; the zero-exponent case of
 # the evolving model); with anchored or pivot, logMc_0 (at z_p) is free and
-# constant in z (runs before 2026-12-16).
+# constant in z (runs before 2026-12-16). --Mc-evolution vcirc fixes logMc_0
+# as "fixed" does, but derives the exponent, eps0_1 / a(z) - 3/2, instead of
+# sampling it (ModelParametrization's knee_vcirc).
 ANCHORED_MASSES = ("logMc",)
-MC_EVOLUTION_CHOICES = ("fixed", "anchored", "pivot")
+MC_EVOLUTION_CHOICES = ("fixed", "anchored", "pivot", "vcirc")
 MC_FIXED_Z = 7.0
 MC_FIXED_LOGMC = 11.8
 # With --sigma-mh anchors the two sigma_UV anchors by default (--sigma-evolution
@@ -2492,7 +2508,8 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
     ``mc_evolution="fixed"``
     gets ``logMc_0`` fixed at ``mc_fixed`` (log10 Mc at MC_FIXED_Z, its
     own pivot: see :func:`joint_pivots`) and ``logMc_1`` with
-    EXPONENT_PRIOR. Fixed
+    EXPONENT_PRIOR; with ``mc_evolution="vcirc"`` only that fixed
+    ``logMc_0``, its exponent being derived (:func:`mc_vcirc`). Fixed
     ones: their linear-law coefficients, the Shuntov+25 ones (``None`` in
     ``spec``) or slope 0 and the explicit value. Walkers start at
     :func:`shuntov_powerlaw` where inside the prior.
@@ -2564,6 +2581,14 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
             params.append(Parameter(evo, fixed=True, value=0.0))
             roles[evo] = (sample, "sigma_linear")
             continue
+        if sample in ANCHORED_MASSES and mc_evolution == "vcirc":
+            # the exponent is derived from eps0_1 and a: no parameter
+            if sample in no_evolve:
+                raise SystemExit("--no-evolve logMc contradicts "
+                                 "--Mc-evolution vcirc")
+            params.append(Parameter(amp, fixed=True, value=float(mc_fixed)))
+            roles[amp] = (sample, "Mc_vcirc")
+            continue
         if sample in ANCHORED_MASSES and mc_evolution == "fixed":
             # the value at MC_FIXED_Z is fixed, only its evolution is free;
             # with --no-evolve logMc that is 0 too (Mc constant)
@@ -2634,7 +2659,7 @@ def ratio_names(params):
 def mc_fixed_value(params):
     """log10 Mc at MC_FIXED_Z of a joint fit with ``--Mc-evolution fixed``
     (``logMc_0`` fixed; ``logMc_1`` free, or 0 with ``--no-evolve
-    logMc``), else None. (No other joint fit fixes ``logMc_0``: ``--fix
+    logMc``) or ``vcirc`` (no ``logMc_1``), else None. (No other joint fit fixes ``logMc_0``: ``--fix
     logMc`` fixes the linear-law coefficients.)"""
     fixed = {p.name: p.value for p in params.fixed_params}
     if "logMc_0" in fixed:
@@ -2642,10 +2667,18 @@ def mc_fixed_value(params):
     return None
 
 
+def mc_vcirc(params):
+    """Whether a joint fit derives the Mc exponent from eps0 and a
+    (``--Mc-evolution vcirc``): ``logMc_0`` without an evolution
+    coefficient. The ``knee_vcirc`` of ModelParametrization."""
+    names = {p.name for p in params.parameters}
+    return "logMc_0" in names and not names & {"logMc_1", "logMc_d1pz"}
+
+
 def joint_pivots(params):
     """Parameters of a joint fit normalised at a redshift of their own,
     ``{name: z}`` (the ``pivots`` of ModelParametrization): logMc at
-    MC_FIXED_Z with ``--Mc-evolution fixed``, else none."""
+    MC_FIXED_Z with ``--Mc-evolution fixed`` or ``vcirc``, else none."""
     return {} if mc_fixed_value(params) is None else {"logMc": MC_FIXED_Z}
 
 
@@ -2660,7 +2693,8 @@ def anchor_label(params, evolution="powerlaw"):
     ``--evolution linear``, then the anchored and ratio parameters in
     ``params``, e.g. ``_anchored=a_ratio=b``, then (power-law evolution
     only) the parameters linear in 1+z (``_linear=sigma_UV``) and, with
-    ``--Mc-evolution fixed``, ``_logMcz7=11.8``. Empty for none. The default
+    ``--Mc-evolution fixed``, ``_logMcz7=11.8`` (``vcirc``:
+    ``_logMcz7=11.8_Mc=vcirc``). Empty for none. The default
     ``evolution`` names earlier runs as they were."""
     mc = mc_fixed_value(params)
     linear_z = evolution == "linear"
@@ -2669,7 +2703,8 @@ def anchor_label(params, evolution="powerlaw"):
             ("anchored", anchored_names(params)),
             ("ratio", ratio_names(params)),
             ("linear", [] if linear_z else linear_names(params)))
-        if names) + ("" if mc is None else f"_logMcz{MC_FIXED_Z:g}={mc:g}")
+        if names) + ("" if mc is None else f"_logMcz{MC_FIXED_Z:g}={mc:g}") + (
+            "_Mc=vcirc" if mc_vcirc(params) else "")
 
 
 def joint_params_record(params, roles, zs, z_pivot, source):
@@ -2690,6 +2725,9 @@ def joint_params_record(params, roles, zs, z_pivot, source):
         if method == "Mc_fixed":
             return (f"--Mc-evolution fixed (log10 Mc at z = {MC_FIXED_Z:g}; "
                     "exponent free)")
+        if method == "Mc_vcirc":
+            return (f"--Mc-evolution vcirc (log10 Mc at z = {MC_FIXED_Z:g}; "
+                    "exponent = eps0_1 / a(z) - 3/2)")
         return ("Shuntov+25 linear evolution" if source == "evo"
                 else f"Shuntov+25 z~{source[1:]} bin, constant in z")
 
@@ -2745,6 +2783,8 @@ def joint_run_settings(args, params, datasets, zs=None):
         settings["evolution"] = "linear"   # (absent: power laws, older runs)
     if joint_pivots(params):   # only recorded when used, so older runs match
         settings["pivots"] = joint_pivots(params)
+    if mc_vcirc(params):
+        settings["Mc_evolution"] = "vcirc"
     return json.loads(json.dumps(settings))
 
 
@@ -2769,8 +2809,9 @@ def plot_params_vs_z(result, like, zs, source, ref, path, n_draws=200,
                 for model, sample, is_log, _, _ in HOD_PARAM_SPEC}
     anchors_mode = getattr(par, "sigma_anchors", False)
     shown = [sample for _, sample, *_ in HOD_PARAM_SPEC
-             if any(f"{sample}{s}" in result.parameter_set.names
-                    for s in ("_0", "_1", "_zlo"))
+             if (any(f"{sample}{s}" in result.parameter_set.names
+                     for s in ("_0", "_1", "_zlo"))
+                 or (sample == "logMc" and par.knee_vcirc))
              # with anchors, sigma_UV_1 is their shared exponent
              and not (anchors_mode and sample == "sigma_UV")]
     z_grid = np.linspace(min(zs) - 0.5, max(zs) + 0.5, 56)
@@ -2836,6 +2877,19 @@ def plot_params_vs_z(result, like, zs, source, ref, path, n_draws=200,
             txt = (rf"exponent $= {q50:.2f}^{{+{q84 - q50:.2f}}}"
                    rf"_{{-{q50 - q16:.2f}}}$" "\n(from its values at "
                    rf"$z = {par.z_lo:g}, {par.z_hi:g}$)")
+        elif sample == "logMc" and par.knee_vcirc:   # derived exponent
+            thin = result.samples[::max(1, len(result.samples) // 2000)]
+            named = [result.parameter_set.to_dict(s) for s in thin]
+            # one value if a is constant in z, else at both ends
+            ends = (sorted({min(zs), max(zs)}) if "a_1" not in named[0]
+                    or named[0]["a_1"] != 0 else [par.pivot_of(sample)])
+            txt = r"exponent $= \epsilon_0\,{\rm exp.}/a - 3/2$"
+            for z in ends:
+                q16, q50, q84 = np.percentile(
+                    [par.knee_exponent(d, z) for d in named], [16, 50, 84])
+                txt += ("\n" + rf"$= {q50:.2f}^{{+{q84 - q50:.2f}}}"
+                        rf"_{{-{q50 - q16:.2f}}}$"
+                        + (f" at $z = {z:g}$" if len(ends) > 1 else ""))
         elif f"{sample}_d1pz" in result.names:
             j = result.names.index(f"{sample}_d1pz")
             q16, q50, q84 = np.percentile(result.samples[:, j], [16, 50, 84])
@@ -3073,10 +3127,12 @@ def make_joint_plots(result, burnin, chain_source, ctx):
                     rf"$z = {max(zs):g}$ / ${min(zs):g}$ in (0, 1]"
                     for n in ratio_names(result.parameter_set))
                 + ("" if mc_fixed_value(result.parameter_set) is None else
-                   rf"\n$\log_{{10}}(M_c/M_\odot) = "
+                   "\n" rf"$\log_{{10}}(M_c/M_\odot) = "
                    rf"{mc_fixed_value(result.parameter_set):g}$ at "
                    rf"$z = {MC_FIXED_Z:g}$ (fixed),"
                    + ("\nconstant in z" if "logMc" in a.no_evolve
+                      else "\n" r"exponent $= \epsilon_0\,{\rm exp.}/a - 3/2$"
+                      if mc_vcirc(result.parameter_set)
                       else "\nits exponent from there"))
                 + f"\nred: {ref} (power-law\napproximation over these z)"),
         fixed_txt="\n".join(joint_fixed_lines(spec, source, ref,
@@ -3281,6 +3337,12 @@ def run_joint(args):
               + ("at every z (fixed; --no-evolve logMc)"
                  if "logMc" in args.no_evolve else
                  f"at z = {MC_FIXED_Z:g} (fixed), Mc ~ "
+                 f"[(1+z)/{1 + MC_FIXED_Z:g}]^gamma, gamma = eps0_1 / a(z) "
+                 "- 3/2 (derived; --Mc-evolution vcirc)"
+                 + (" = -3/2, as eps0 is constant in z"
+                    if "eps0" in args.no_evolve else "")
+                 if mc_vcirc(params) else
+                 f"at z = {MC_FIXED_Z:g} (fixed), Mc ~ "
                  f"[(1+z)/{1 + MC_FIXED_Z:g}]^logMc_1"))
     print("Free: " + ", ".join(params.names))
     record = joint_params_record(params, roles, zs, args.z_pivot,
@@ -3325,7 +3387,8 @@ def run_joint(args):
         ModelParametrization("powerlaw", params, z_pivot=args.z_pivot,
                              z_lo=min(zs), z_hi=max(zs),
                              sigma_anchors=spec.sigma_mh == "anchors",
-                             pivots=joint_pivots(params)),
+                             pivots=joint_pivots(params),
+                             knee_vcirc=mc_vcirc(params)),
         hmf_points=args.hmf_points,
         model_kwargs=model_kwargs(args))
     ctx = dict(args=args, like=like, zs=zs, ref=ref, spec=spec,
@@ -3630,10 +3693,14 @@ def parse_args():
                          "Mc at the lowest and highest fitted z (logMc_zlo, "
                          "logMc_zhi, each with the logMc prior; runs from "
                          "2026-12-02 to 2026-12-16); 'pivot': a free logMc "
-                         "at z_p and an exponent (runs before 2026-12-02)")
+                         "at z_p and an exponent (runs before 2026-12-02); "
+                         "'vcirc': log10 Mc at z = "
+                         f"{MC_FIXED_Z:g} held at --Mc-fixed and the "
+                         "exponent derived, eps0_1 / a(z) - 3/2, as for "
+                         "low-mass feedback set by the circular velocity")
     ap.add_argument("--Mc-fixed", dest="mc_fixed", type=float, default=None,
                     metavar="LOGMC",
-                    help=f"--Mc-evolution fixed: log10(Mc/Msun) at z = "
+                    help=f"--Mc-evolution fixed or vcirc: log10(Mc/Msun) at z = "
                          f"{MC_FIXED_Z:g} (default {MC_FIXED_LOGMC:g})")
     ap.add_argument("--logMc-prior", dest="logMc_prior", type=float,
                     nargs=2, default=None, metavar=("LO", "HI"),
@@ -3771,13 +3838,27 @@ def parse_args():
         ap.error("--Mc-evolution only applies to --joint fits")
     if args.mc_evolution is None:
         args.mc_evolution = "fixed"
+    if args.mc_evolution == "vcirc":
+        if "logMc" not in args.free:
+            ap.error("--Mc-evolution vcirc needs --free logMc")
+        if "logMc" in args.no_evolve:
+            ap.error("--Mc-evolution vcirc sets the evolution of Mc: drop "
+                     "--no-evolve logMc")
+        if any(f.partition("=")[0].strip() == "eps0" for f in args.fix):
+            ap.error("--Mc-evolution vcirc takes the Mc exponent from that "
+                     "of eps0: eps0 must be free (--no-evolve eps0 for an "
+                     "exponent of 0)")
+        if args.evolution != "powerlaw":
+            ap.error("--Mc-evolution vcirc needs --evolution powerlaw")
     if args.a_evolution is not None and not args.joint:
         ap.error("--a-evolution only applies to --joint fits")
     if args.a_evolution is None:
         args.a_evolution = "anchored"
     if args.mc_fixed is not None and not (args.joint
-                                          and args.mc_evolution == "fixed"):
-        ap.error("--Mc-fixed only applies to --joint --Mc-evolution fixed")
+                                          and args.mc_evolution in (
+                                              "fixed", "vcirc")):
+        ap.error("--Mc-fixed only applies to --joint --Mc-evolution fixed "
+                 "or vcirc")
     if args.mc_fixed is None:
         args.mc_fixed = MC_FIXED_LOGMC
     if args.exponent_prior is not None:

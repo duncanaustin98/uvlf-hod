@@ -63,6 +63,19 @@ Three modes:
     ``pivots``, e.g. ``{"logMc": 7.0}``): its ``<x>_0`` is then the value
     at that redshift, whatever ``z_pivot`` is -- so ``<x>_0`` can be held
     fixed at a given redshift while ``<x>_1`` is sampled.
+    With ``knee_vcirc=True`` the evolution of the SFE knee Mc is not free but
+    follows from those of eps0 and the low-mass slope a, as if feedback in
+    low-mass haloes depended on their circular velocity alone. There
+    ``eps = 2 eps0 (Mh / Mc)**a``; with ``v_c ~ Mh**(1/3) (1 + z)**(1/2)``
+    (fixed virial overdensity, matter domination), ``eps ~ v_c**(3a)`` at
+    every z requires ``eps0(z) Mc(z)**-a ~ (1 + z)**(3a/2)``, i.e.
+    ``Mc(z) = 10**logMc_0 * ((1 + z) / (1 + z_c))**gamma`` with
+    ``gamma = eps0_1 / a - 3/2`` and ``z_c`` the pivot of logMc
+    (:data:`KNEE_VCIRC_EXPONENT`; Mc is at fixed v_c if eps0 is constant).
+    Only ``logMc_0`` is given, and eps0 must have the (``eps0_0``,
+    ``eps0_1``) form. If a evolves, a(z) enters gamma at each z: then
+    ``eps ~ (v_c / v_0)**(3 a(z))`` with v_0 the circular velocity of the
+    knee at z_c.
     A parameter with neither coefficient follows the linear law of
     ``"evolution"`` mode (``d_<x>_dz``, ``C_<x>``; by default the published
     values), so some parameters can evolve as power laws while the rest track
@@ -102,6 +115,7 @@ __all__ = [
     "HOD_PARAM_SPEC",
     "SIGMA_ANCHOR_NAMES",
     "SIGMA_SHARED_EXPONENT",
+    "KNEE_VCIRC_EXPONENT",
     "sigma_line_from_anchors",
     "sigma_line_at",
     "MODEL_PARAM_NAMES",
@@ -158,6 +172,10 @@ SIGMA_LINE_NAMES = ("sigma_UV", "dsigma_UV_dlogMh")
 #: anchors (the exponent of sigma_UV as a whole), in place of
 #: sigma_UV_Mlo_1 and sigma_UV_Mhi_1.
 SIGMA_SHARED_EXPONENT = "sigma_UV_1"
+
+#: knee_vcirc: exponent of (1 + z) of the halo mass at fixed circular
+#: velocity (v_c ~ Mh**(1/3) (1 + z)**(1/2)), the Mc exponent for constant eps0.
+KNEE_VCIRC_EXPONENT = -1.5
 
 # HOD parameter names understood by Observables / HODModel.update_parameters.
 MODEL_PARAM_NAMES = [spec[0] for spec in HOD_PARAM_SPEC
@@ -324,13 +342,18 @@ class ModelParametrization:
         ``sigma_UV_Mhi``, and their evolution coefficients) instead of
         ``sigma_UV`` and ``dsigma_UV_dlogMh``, which may then not be
         sampled. Default False (the anchor names are then rejected).
+    knee_vcirc : bool, optional
+        ``"powerlaw"`` mode: derive the redshift exponent of Mc from those
+        of the low-mass SFE, ``gamma = eps0_1 / a(z) - 3/2`` (feedback set by
+        the circular velocity, see the module docstring), instead of
+        sampling it: give ``logMc_0`` alone. Default False.
     """
 
     _VALID_MODES = ("fixed_z", "evolution", "powerlaw")
 
     def __init__(self, mode, parameter_set=None, use_linear=True, defaults=None,
                  z_pivot=0.0, z_lo=None, z_hi=None, sigma_anchors=False,
-                 pivots=None):
+                 pivots=None, knee_vcirc=False):
         if mode not in self._VALID_MODES:
             raise ValueError(
                 f"mode must be one of {self._VALID_MODES}, got {mode!r}"
@@ -346,6 +369,9 @@ class ModelParametrization:
             raise ValueError(f"pivots: unknown parameter name(s) {bad}")
         if self.pivots and mode != "powerlaw":
             raise ValueError("pivots only apply to mode 'powerlaw'")
+        self.knee_vcirc = bool(knee_vcirc)
+        if self.knee_vcirc and mode != "powerlaw":
+            raise ValueError("knee_vcirc only applies to mode 'powerlaw'")
         if (z_lo is None) != (z_hi is None):
             raise ValueError("give both z_lo and z_hi, or neither")
         if z_lo is not None and not float(z_lo) < float(z_hi):
@@ -381,7 +407,8 @@ class ModelParametrization:
         """How a parameter evolves in ``powerlaw`` mode: ``"pivot"``
         (``<x>_0``, ``<x>_1``), ``"linear"`` (``<x>_0``, ``<x>_d1pz``),
         ``"anchored"`` (``<x>_zlo``, ``<x>_zhi``),
-        ``"ratio"`` (``<x>_zlo``, ``<x>_ratio``) or ``None`` (the linear law),
+        ``"ratio"`` (``<x>_zlo``, ``<x>_ratio``), ``"vcirc"`` (logMc with
+        ``knee_vcirc``: ``logMc_0`` alone) or ``None`` (the linear law),
         from the names in ``available`` (names or a dict) or ``defaults``.
         An incomplete or ambiguous set of names is an error."""
         def has(name):
@@ -397,6 +424,17 @@ class ModelParametrization:
                     f"shared {SIGMA_SHARED_EXPONENT}; give one")
             exp = SIGMA_SHARED_EXPONENT
         dz = f"{sample_name}_d1pz"
+        if self.knee_vcirc and sample_name == "logMc":
+            clash = [n for n in (exp, dz, lo, hi) if has(n)]
+            if clash:
+                raise ValueError(f"knee_vcirc sets the evolution of Mc from "
+                                 f"eps0 and a: give {amp} only, not {clash}")
+            if not has(amp):
+                return None
+            if self._powerlaw_form("eps0", available) != "pivot":
+                raise ValueError("knee_vcirc needs the power-law form of "
+                                 "eps0 (eps0_0 and eps0_1)")
+            return "vcirc"
         if has(exp) and has(dz):
             raise ValueError(f"'{sample_name}' has both {exp} (power law) and "
                              f"{dz} (linear in 1 + z); give one")
@@ -513,6 +551,22 @@ class ModelParametrization:
             )
         return True
 
+    def knee_exponent(self, named_params, z):
+        """Exponent gamma of ``Mc ~ (1 + z)**gamma`` with ``knee_vcirc``,
+        ``eps0_1 / a(z) - 3/2`` (constant in z if a is)."""
+        if not self.knee_vcirc:
+            raise ValueError("knee_exponent needs knee_vcirc=True")
+        eps_exp = named_params.get("eps0_1", self.defaults.get("eps0_1"))
+        if eps_exp is None:
+            raise ValueError("knee_exponent needs eps0_1")
+        return self._knee_exponent(
+            eps_exp, self.params_for_redshift(named_params, z)["a"])
+
+    @staticmethod
+    def _knee_exponent(eps_exp, a):
+        # NaN (rejected by is_physical) where the slope is not positive
+        return eps_exp / a + KNEE_VCIRC_EXPONENT if a > 0 else math.nan
+
     def params_for_redshift(self, named_params, z):
         """Return the model HOD parameter dict at redshift ``z``.
 
@@ -546,6 +600,9 @@ class ModelParametrization:
         ):
             form = (self._powerlaw_form(sample_name, named_params)
                     if self.mode == "powerlaw" else None)
+            if form == "vcirc":   # needs a(z): set after the loop
+                out[model_name] = None
+                continue
             if self.mode == "fixed_z":
                 val = lookup(sample_name)
             elif form in ("anchored", "ratio"):
@@ -604,6 +661,13 @@ class ModelParametrization:
                 except OverflowError:  # absurd log-mass; rejected downstream
                     val = math.inf
             out[model_name] = val
+        if out["Mc"] is None:   # knee_vcirc
+            gamma = self._knee_exponent(lookup("eps0_1"), out["a"])
+            try:
+                out["Mc"] = 10.0 ** (lookup("logMc_0") + gamma * math.log10(
+                    (1.0 + z) / (1.0 + self.pivot_of("logMc"))))
+            except OverflowError:  # absurd exponent; rejected downstream
+                out["Mc"] = math.inf
         if self.sigma_anchors:
             out["sigma_UV"], out["dsigma_UV_dlogMh"] = sigma_line_from_anchors(
                 out.pop("sigma_UV_Mlo"), out.pop("sigma_UV_Mhi"))
@@ -660,6 +724,7 @@ class ModelParametrization:
             return (f"ModelParametrization(mode='powerlaw', "
                     f"z_pivot={self.z_pivot:g}{own}{anchors}"
                     + (", sigma_anchors=True" if self.sigma_anchors else "")
+                    + (", knee_vcirc=True" if self.knee_vcirc else "")
                     + ")")
         return (f"ModelParametrization(mode='{self.mode}'"
                 + (", sigma_anchors=True" if self.sigma_anchors else "") + ")")
