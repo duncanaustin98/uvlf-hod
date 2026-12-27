@@ -294,6 +294,15 @@
 
 ### Changed
 
+- **The EPOCHS-v2 UVLF data (`examples/austin26_data/UVLF_EPOCHS-DR2.ecsv`)
+  is now the `compl_UV_SNR_by_eye_removed` scenario**: completeness
+  corrected in (z, rest-UV SNR) and the galaxies flagged by eye removed,
+  with the fiducial sample at z = 7-10 and the gold sample at z = 11 and
+  12.5 (47 points, was 53). The table gains `Ngals` and `sample` columns,
+  and is written by `EPOCHS-v2/Paper-2/uvlf_scenario_to_uvlf_hod.py`. Fits
+  of the old data are not resumed: the changed data hash sends new runs to
+  a `z=<z>_2` (etc.) folder.
+
 - Default dust is clipped per galaxy before averaging over the beta scatter,
   so faint galaxies whose mean beta is near or below `beta_intr` get slightly
   more attenuation than before (e.g. ~0.08 -> ~0.28 mag at M_UV = -16,
