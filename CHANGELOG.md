@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`fit_uvlf.py --sigma-evolution log1pz`** (with `--sigma-mh`; the
+  parameter `dsigma_UV_dlog1pz` of `ModelParametrization`): `sigma_UV(Mh, z) =
+  sigma_UV_0 + dsigma_UV_dlogMh log10(Mh/10^10.5) + dsigma_UV_dlog1pz
+  log10((1+z)/8)`, prior Uniform(-10, 10) on the new slope. Opt-in; folders get
+  `_sigma=log1pz` and the run settings `"sigma_evolution": "log1pz"`.
 - **UV scatter from feedback and a duty cycle**: `fit_uvlf.py
   --sigma-evolution duty` (only with `--Mc-evolution vcirc`;
   `ModelParametrization(..., knee_vcirc=True, sigma_duty=True)`,

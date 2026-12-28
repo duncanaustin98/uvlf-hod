@@ -83,6 +83,10 @@ Three modes:
     10**10.5) + 1/2 log10((1 + z) / (1 + z_s))``. Only ``sigma_UV_0`` and s,
     ``dsigma_UV_dlogvc`` (mag per dex of v_c, three times the slope per dex of
     halo mass), are given.
+    A scatter linear in log10(1 + z) at fixed halo mass is given by
+    ``sigma_UV_0`` and ``dsigma_UV_dlog1pz`` (mag per dex of 1 + z):
+    ``sigma_UV(z) = sigma_UV_0 + dsigma_UV_dlog1pz log10((1 + z) / (1 +
+    z_s))``, with or without a mass slope ``dsigma_UV_dlogMh``.
     ``sigma_duty=True`` (with ``knee_vcirc`` only) derives the scatter from the
     feedback that sets the knee: ``sigma_UV**2 = sigma_UV_0**2 + [2.5 log10(1 +
     eta)]**2 p (1 - p)``, given by the constant ``sigma_UV_0`` (the scatter at
@@ -197,6 +201,10 @@ KNEE_VCIRC_EXPONENT = -1.5
 #: of the mass slope dsigma_UV_dlogMh (= a third of it) and of any evolution
 #: coefficient; v_c ~ Mh**(1/3) (1 + z)**(1/2).
 SIGMA_VC_SLOPE = "dsigma_UV_dlogvc"
+
+#: Slope of sigma_UV per dex of 1 + z at fixed halo mass (powerlaw mode, with
+#: sigma_UV_0): an additive evolution, unlike the exponent sigma_UV_1.
+SIGMA_Z_SLOPE = "dsigma_UV_dlog1pz"
 
 #: sigma_duty: duty cycle of the feedback-driven part of the scatter.
 SIGMA_DUTY = "f_duty"
@@ -438,7 +446,7 @@ class ModelParametrization:
         if self.mode == "powerlaw":
             return (powerlaw_param_names() + linear_param_names()
                     + anchored_param_names() + ratio_param_names()
-                    + evolution_param_names()
+                    + evolution_param_names() + [SIGMA_Z_SLOPE]
                     + ([SIGMA_VC_SLOPE] if self.sigma_vcirc else [])
                     + ([SIGMA_DUTY] if self.sigma_duty else []))
         return evolution_param_names()
@@ -485,7 +493,7 @@ class ModelParametrization:
                 and sample_name in SIGMA_LINE_NAMES):
             needed = (("sigma_UV_0", SIGMA_VC_SLOPE) if self.sigma_vcirc
                       else ("sigma_UV_0", SIGMA_DUTY))
-            clash = [n for n in (amp, exp, dz, lo, hi, ratio)
+            clash = [n for n in (amp, exp, dz, lo, hi, ratio, SIGMA_Z_SLOPE)
                      if has(n) and n not in needed]
             given = [n for n in needed if has(n)]
             if not given and not clash:   # e.g. the published evolution
@@ -496,6 +504,13 @@ class ModelParametrization:
                                  f"{' and '.join(needed)} only"
                                  + (f", not {clash}" if clash else ""))
             return "vcirc"
+        if sample_name == "sigma_UV" and has(SIGMA_Z_SLOPE):
+            clash = [n for n in (exp, dz, lo, hi, ratio) if has(n)]
+            if clash or not has(amp):
+                raise ValueError(f"{SIGMA_Z_SLOPE} needs {amp} and no other "
+                                 "evolution of sigma_UV"
+                                 + (f", not {clash}" if clash else ""))
+            return "log1pz"
         if has(exp) and has(dz):
             raise ValueError(f"'{sample_name}' has both {exp} (power law) and "
                              f"{dz} (linear in 1 + z); give one")
@@ -553,7 +568,8 @@ class ModelParametrization:
         """Every sampling-space name of one HOD_PARAM_SPEC entry."""
         _, sample, _, slope, offset = spec
         return {sample, slope, offset, *_powerlaw_names(sample),
-                f"{sample}_d1pz", *_anchored_names(sample), f"{sample}_ratio"}
+                f"{sample}_d1pz", *_anchored_names(sample), f"{sample}_ratio",
+                *([SIGMA_Z_SLOPE] if sample == "sigma_UV" else [])}
 
     def validate(self, parameter_set):
         """Reject unknown parameter names and unresolvable required names.
@@ -684,6 +700,10 @@ class ModelParametrization:
                             val = math.inf
                     else:   # no power law through a non-positive anchor
                         val = math.nan
+            elif form == "log1pz":
+                val = (lookup(f"{sample_name}_0") + lookup(SIGMA_Z_SLOPE)
+                       * math.log10((1.0 + z)
+                                    / (1.0 + self.pivot_of(sample_name))))
             elif form == "linear":
                 amp, dz = (lookup(f"{sample_name}_0"),
                            lookup(f"{sample_name}_d1pz"))

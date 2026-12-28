@@ -313,6 +313,36 @@ class TestParametrization:
             with pytest.raises(ValueError, match="sigma_vcirc only"):
                 ModelParametrization(sigma_vcirc=True, **kw)
 
+    def test_sigma_linear_in_log1pz(self):
+        # sigma_UV_0 + s_M log10(Mh / 10^10.5) + s_z log10((1+z) / 8)
+        from halogal.inference.parametrization import sigma_line_at
+        pars = [Parameter("sigma_UV_0", Uniform(0.3, 10)),
+                Parameter("dsigma_UV_dlog1pz", Uniform(-10, 10)),
+                Parameter("dsigma_UV_dlogMh_0", Uniform(-2, 2)),
+                Parameter("dsigma_UV_dlogMh_1", fixed=True, value=0.0)]
+        kw = dict(z_pivot=2.0, pivots={"sigma_UV": 7.0})
+        ps = ParameterSet(pars)
+        mp = ModelParametrization("powerlaw", ps, **kw)
+        for z in (2.0, 7.0, 12.5):
+            for s_z in (3.0, -1.05):
+                p = mp.params_for_redshift(ps.to_dict([0.9, s_z, -0.7]), z)
+                for m in (9.0, 10.5, 12.0):
+                    assert sigma_line_at(p, m) == pytest.approx(
+                        0.9 - 0.7 * (m - 10.5) + s_z * np.log10((1 + z) / 8))
+        # slope 3/2 of the mass slope: the scatter set by v_c alone
+        vc = ParameterSet([pars[0], Parameter("dsigma_UV_dlogvc",
+                                              Uniform(-6, 6))])
+        vc_mp = ModelParametrization("powerlaw", vc, sigma_vcirc=True, **kw)
+        for z in (2.0, 12.5):
+            assert mp.params_for_redshift(
+                ps.to_dict([0.9, -1.05, -0.7]), z)["sigma_UV"] == \
+                pytest.approx(vc_mp.params_for_redshift(
+                    vc.to_dict([0.9, -2.1]), z)["sigma_UV"])
+        for bad in (pars[1:], pars + [Parameter("sigma_UV_1",
+                                                Uniform(-1, 1))]):
+            with pytest.raises(ValueError, match="dsigma_UV_dlog1pz needs"):
+                ModelParametrization("powerlaw", ParameterSet(bad), **kw)
+
     def test_linear_in_z_form(self):
         # sigma_UV(10^10, z) = sigma_UV_0 + sigma_UV_d1pz [(1+z)/(1+z_p) - 1],
         # with the mass slope constant in z (exponent fixed at 0)
