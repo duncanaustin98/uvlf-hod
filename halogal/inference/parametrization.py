@@ -76,6 +76,22 @@ Three modes:
     ``eps0_1``) form. If a evolves, a(z) enters gamma at each z: then
     ``eps ~ (v_c / v_0)**(3 a(z))`` with v_0 the circular velocity of the
     knee at z_c.
+    Likewise ``sigma_vcirc=True`` makes the scatter a function of circular
+    velocity alone: ``sigma_UV(Mh, z) = sigma_UV_0 + s log10(v_c / v_0)``,
+    with ``v_0`` the circular velocity of a ``10**10.5`` M_sun halo at the
+    pivot ``z_s`` of sigma_UV, so ``log10(v_c / v_0) = 1/3 log10(Mh /
+    10**10.5) + 1/2 log10((1 + z) / (1 + z_s))``. Only ``sigma_UV_0`` and s,
+    ``dsigma_UV_dlogvc`` (mag per dex of v_c, three times the slope per dex of
+    halo mass), are given.
+    ``sigma_duty=True`` (with ``knee_vcirc`` only) derives the scatter from the
+    feedback that sets the knee: ``sigma_UV**2 = sigma_UV_0**2 + [2.5 log10(1 +
+    eta)]**2 p (1 - p)``, given by the constant ``sigma_UV_0`` (the scatter at
+    high mass) and the duty cycle p = ``f_duty`` alone, with the mass loading
+    ``eta = (v_c / v_0)**(-3 a(z))`` the inverse of the low-mass SFE above
+    (:func:`~halogal.model.duty_cycle_scatter`): v_0 is the circular velocity
+    of the knee at z_c, so ``eta = [Mh / Mload(z)]**(-a)`` with ``Mload =
+    10**logMc_0 [(1 + z) / (1 + z_c)]**(-3/2)``, below the knee Mc(z) only:
+    eta = 0 for ``Mh >= Mc(z)``.
     A parameter with neither coefficient follows the linear law of
     ``"evolution"`` mode (``d_<x>_dz``, ``C_<x>``; by default the published
     values), so some parameters can evolve as power laws while the rest track
@@ -176,6 +192,14 @@ SIGMA_SHARED_EXPONENT = "sigma_UV_1"
 #: knee_vcirc: exponent of (1 + z) of the halo mass at fixed circular
 #: velocity (v_c ~ Mh**(1/3) (1 + z)**(1/2)), the Mc exponent for constant eps0.
 KNEE_VCIRC_EXPONENT = -1.5
+
+#: sigma_vcirc: slope of sigma_UV per dex of halo circular velocity, in place
+#: of the mass slope dsigma_UV_dlogMh (= a third of it) and of any evolution
+#: coefficient; v_c ~ Mh**(1/3) (1 + z)**(1/2).
+SIGMA_VC_SLOPE = "dsigma_UV_dlogvc"
+
+#: sigma_duty: duty cycle of the feedback-driven part of the scatter.
+SIGMA_DUTY = "f_duty"
 
 # HOD parameter names understood by Observables / HODModel.update_parameters.
 MODEL_PARAM_NAMES = [spec[0] for spec in HOD_PARAM_SPEC
@@ -347,13 +371,23 @@ class ModelParametrization:
         of the low-mass SFE, ``gamma = eps0_1 / a(z) - 3/2`` (feedback set by
         the circular velocity, see the module docstring), instead of
         sampling it: give ``logMc_0`` alone. Default False.
+    sigma_vcirc : bool, optional
+        ``"powerlaw"`` mode, not with ``sigma_anchors``: a scatter linear in
+        log10 of the halo circular velocity (module docstring), given by
+        ``sigma_UV_0`` and ``dsigma_UV_dlogvc`` alone, with no
+        ``dsigma_UV_dlogMh`` or evolution coefficients. Default False.
+    sigma_duty : bool, optional
+        With ``knee_vcirc`` only, instead of ``sigma_vcirc``: a scatter set by
+        the feedback mass loading and the duty cycle ``f_duty``, in quadrature
+        with the constant ``sigma_UV_0`` (module docstring). Default False.
     """
 
     _VALID_MODES = ("fixed_z", "evolution", "powerlaw")
 
     def __init__(self, mode, parameter_set=None, use_linear=True, defaults=None,
                  z_pivot=0.0, z_lo=None, z_hi=None, sigma_anchors=False,
-                 pivots=None, knee_vcirc=False):
+                 pivots=None, knee_vcirc=False, sigma_vcirc=False,
+                 sigma_duty=False):
         if mode not in self._VALID_MODES:
             raise ValueError(
                 f"mode must be one of {self._VALID_MODES}, got {mode!r}"
@@ -372,6 +406,15 @@ class ModelParametrization:
         self.knee_vcirc = bool(knee_vcirc)
         if self.knee_vcirc and mode != "powerlaw":
             raise ValueError("knee_vcirc only applies to mode 'powerlaw'")
+        self.sigma_vcirc = bool(sigma_vcirc)
+        if self.sigma_vcirc and (mode != "powerlaw" or self.sigma_anchors):
+            raise ValueError("sigma_vcirc only applies to mode 'powerlaw' "
+                             "without sigma_anchors")
+        self.sigma_duty = bool(sigma_duty)
+        if self.sigma_duty and (not self.knee_vcirc or self.sigma_vcirc
+                                or self.sigma_anchors):
+            raise ValueError("sigma_duty needs knee_vcirc, without "
+                             "sigma_vcirc or sigma_anchors")
         if (z_lo is None) != (z_hi is None):
             raise ValueError("give both z_lo and z_hi, or neither")
         if z_lo is not None and not float(z_lo) < float(z_hi):
@@ -395,7 +438,9 @@ class ModelParametrization:
         if self.mode == "powerlaw":
             return (powerlaw_param_names() + linear_param_names()
                     + anchored_param_names() + ratio_param_names()
-                    + evolution_param_names())
+                    + evolution_param_names()
+                    + ([SIGMA_VC_SLOPE] if self.sigma_vcirc else [])
+                    + ([SIGMA_DUTY] if self.sigma_duty else []))
         return evolution_param_names()
 
     def pivot_of(self, sample_name):
@@ -408,7 +453,8 @@ class ModelParametrization:
         (``<x>_0``, ``<x>_1``), ``"linear"`` (``<x>_0``, ``<x>_d1pz``),
         ``"anchored"`` (``<x>_zlo``, ``<x>_zhi``),
         ``"ratio"`` (``<x>_zlo``, ``<x>_ratio``), ``"vcirc"`` (logMc with
-        ``knee_vcirc``: ``logMc_0`` alone) or ``None`` (the linear law),
+        ``knee_vcirc``: ``logMc_0`` alone; sigma_UV and its mass slope with
+        ``sigma_vcirc`` or ``sigma_duty``) or ``None`` (the linear law),
         from the names in ``available`` (names or a dict) or ``defaults``.
         An incomplete or ambiguous set of names is an error."""
         def has(name):
@@ -434,6 +480,21 @@ class ModelParametrization:
             if self._powerlaw_form("eps0", available) != "pivot":
                 raise ValueError("knee_vcirc needs the power-law form of "
                                  "eps0 (eps0_0 and eps0_1)")
+            return "vcirc"
+        if ((self.sigma_vcirc or self.sigma_duty)
+                and sample_name in SIGMA_LINE_NAMES):
+            needed = (("sigma_UV_0", SIGMA_VC_SLOPE) if self.sigma_vcirc
+                      else ("sigma_UV_0", SIGMA_DUTY))
+            clash = [n for n in (amp, exp, dz, lo, hi, ratio)
+                     if has(n) and n not in needed]
+            given = [n for n in needed if has(n)]
+            if not given and not clash:   # e.g. the published evolution
+                return None
+            if clash or len(given) < len(needed):
+                raise ValueError(f"sigma_{'vcirc' if self.sigma_vcirc else 'duty'}"
+                                 f" gives the scatter by "
+                                 f"{' and '.join(needed)} only"
+                                 + (f", not {clash}" if clash else ""))
             return "vcirc"
         if has(exp) and has(dz):
             raise ValueError(f"'{sample_name}' has both {exp} (power law) and "
@@ -600,7 +661,7 @@ class ModelParametrization:
         ):
             form = (self._powerlaw_form(sample_name, named_params)
                     if self.mode == "powerlaw" else None)
-            if form == "vcirc":   # needs a(z): set after the loop
+            if form == "vcirc":   # derived from other parameters below
                 out[model_name] = None
                 continue
             if self.mode == "fixed_z":
@@ -668,6 +729,23 @@ class ModelParametrization:
                     (1.0 + z) / (1.0 + self.pivot_of("logMc"))))
             except OverflowError:  # absurd exponent; rejected downstream
                 out["Mc"] = math.inf
+        if self.sigma_duty:
+            # None: the published line (no f_duty given). Always returned, as
+            # the model keeps the value of the previous call otherwise.
+            out[SIGMA_DUTY] = out["Mload"] = None
+            if out["sigma_UV"] is None:
+                out[SIGMA_DUTY] = lookup(SIGMA_DUTY)
+                out["Mload"] = 10.0 ** lookup("logMc_0") * (
+                    (1.0 + z) / (1.0 + self.pivot_of("logMc"))
+                    ) ** KNEE_VCIRC_EXPONENT
+                out["sigma_UV"] = lookup("sigma_UV_0")
+                out["dsigma_UV_dlogMh"] = 0.0
+        elif out.get("sigma_UV", 0.0) is None:   # sigma_vcirc
+            # sigma_UV_0 + s log10(v_c / v_0) as a line in log10 Mh at this z
+            s = lookup(SIGMA_VC_SLOPE)
+            out["sigma_UV"] = lookup("sigma_UV_0") + 0.5 * s * math.log10(
+                (1.0 + z) / (1.0 + self.pivot_of("sigma_UV")))
+            out["dsigma_UV_dlogMh"] = s / 3.0
         if self.sigma_anchors:
             out["sigma_UV"], out["dsigma_UV_dlogMh"] = sigma_line_from_anchors(
                 out.pop("sigma_UV_Mlo"), out.pop("sigma_UV_Mhi"))
@@ -705,8 +783,8 @@ class ModelParametrization:
         -------
         bool
         """
-        for value in model_params.values():
-            if not math.isfinite(value):
+        for value in model_params.values():   # None: an option not in use
+            if value is not None and not math.isfinite(value):
                 return False
         positive = ("eps0", "Mc", "Mcut", "Msat", "a", "b") + (
             () if sigma_floor > 0 else ("sigma_UV",))
@@ -725,6 +803,8 @@ class ModelParametrization:
                     f"z_pivot={self.z_pivot:g}{own}{anchors}"
                     + (", sigma_anchors=True" if self.sigma_anchors else "")
                     + (", knee_vcirc=True" if self.knee_vcirc else "")
+                    + (", sigma_vcirc=True" if self.sigma_vcirc else "")
+                    + (", sigma_duty=True" if self.sigma_duty else "")
                     + ")")
         return (f"ModelParametrization(mode='{self.mode}'"
                 + (", sigma_anchors=True" if self.sigma_anchors else "") + ")")

@@ -41,6 +41,7 @@ def main():
     if not s.get("sigma_mh"):
         sys.exit("this fit has no mass-dependent sigma_UV (--sigma-mh)")
     anchors = s["sigma_mh"].get("parametrization") == "anchors"
+    duty = s.get("sigma_evolution") == "duty"
     zs = s["z"]
     match = [n for n in DUST_CHOICES if repr(dust_model(n)) == s["dust"]]
     if not match:
@@ -68,7 +69,9 @@ def main():
                                z_lo=min(zs), z_hi=max(zs),
                                sigma_anchors=anchors,
                                pivots=s.get("pivots"),
-                               knee_vcirc=s.get("Mc_evolution") == "vcirc")
+                               knee_vcirc=s.get("Mc_evolution") == "vcirc",
+                               sigma_vcirc=s.get("sigma_evolution") == "vcirc",
+                               sigma_duty=duty)
 
     logmh = np.linspace(8.5, 13.0, 181)
     Mh = 10 ** logmh
@@ -132,10 +135,13 @@ def main():
     axes[0, 0].set_xticks(np.arange(9, 14))
     axes[0, 0].legend(loc="upper right", fontsize=8, frameon=False)
     fig.suptitle(
-        r"$\sigma_{UV}(M_h, z)$: joint dynesty fit, linear in $\log M_h$ "
-        + (rf"through $10^{{{SIGMA_ANCHOR_LOGMH[0]}}}$ and "
+        r"$\sigma_{UV}(M_h, z)$: joint dynesty fit, "
+        + (r"from the mass loading and $f_{\rm duty}$; " if duty else
+           r"linear in $\log M_h$ "
+           rf"through $10^{{{SIGMA_ANCHOR_LOGMH[0]}}}$ and "
            rf"$10^{{{SIGMA_ANCHOR_LOGMH[1]}}}\,M_\odot$ (dotted), "
            r"power law in $(1+z)$; " if anchors else
+           r"linear in $\log M_h$ "
            rf"about $10^{{{SIGMA_LOGMH_PIVOT:g}}}\,M_\odot$ (dotted); ")
         + 
         rf"$\ln Z = {state['logz']:.1f}$", fontsize=11)

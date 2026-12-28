@@ -678,6 +678,11 @@ class BaseHODModel(HMRModel):
         the scatter tends to ``sigma_min`` instead of 0, also for a constant
         scatter. Default ``config.SIGMA_MIN`` (0.3); 0 gives no floor (the
         behaviour before 2026-12-16).
+    Tvir_min : float, optional
+        Minimum virial temperature, in K, of haloes hosting galaxies: haloes
+        below the mass :attr:`Mh_min` it corresponds to at the model redshift
+        have no centrals or satellites. 1e4 is the atomic-cooling limit.
+        Default 0 (every halo hosts a galaxy).
     **kwargs
         Extra HMR arguments (e.g. ``dust`` for :class:`UVHMRModel`).
 
@@ -689,6 +694,8 @@ class BaseHODModel(HMRModel):
         Whether satellites are included
     sigma_min : float
         Floor of the scatter (0: none)
+    Tvir_min : float
+        Minimum virial temperature of haloes hosting galaxies (0: none)
     """
 
     _sigma_name = None
@@ -701,7 +708,7 @@ class BaseHODModel(HMRModel):
 
     def __init__(self, z, eps0=None, Mc=None, a=None, b=None,
         sigma=None, Mcut=None, Msat=None, asat=None, satellites=True,
-        sigma_slope=None, sigma_min=None, **kwargs):
+        sigma_slope=None, sigma_min=None, Tvir_min=0.0, **kwargs):
         from .config import DEFAULT_HOD_PARAMS, SIGMA_MIN
 
         super().__init__(z, eps0=eps0, Mc=Mc, a=a, b=b, **kwargs)
@@ -709,6 +716,9 @@ class BaseHODModel(HMRModel):
         self.sigma_min = float(SIGMA_MIN if sigma_min is None else sigma_min)
         if not self.sigma_min >= 0.0:
             raise ValueError(f"sigma_min must be >= 0, got {sigma_min!r}")
+        self.Tvir_min = float(Tvir_min or 0.0)
+        if not self.Tvir_min >= 0.0:
+            raise ValueError(f"Tvir_min must be >= 0, got {Tvir_min!r}")
 
         setattr(self, self._sigma_name,
                 sigma if sigma is not None
@@ -727,7 +737,18 @@ class BaseHODModel(HMRModel):
         return super().param_names() + (cls._sigma_name,
                                         cls._sigma_slope_name(),
                                         *cls._SAT_PARAMS, 'satellites',
-                                        'sigma_min')
+                                        'sigma_min', 'Tvir_min')
+
+    @property
+    def Mh_min(self):
+        """Minimum mass, in M_sun, of haloes hosting galaxies at the model
+        redshift: that of virial temperature ``Tvir_min`` (0 without one).
+        See :func:`~halogal.cosmology.virial_temperature_mass`."""
+        T = getattr(self, "Tvir_min", 0.0)
+        if not T:
+            return 0.0
+        from .cosmology import virial_temperature_mass
+        return virial_temperature_mass(T, self.z)
 
     @classmethod
     def _sigma_slope_name(cls):
@@ -787,7 +808,13 @@ class BaseHODModel(HMRModel):
             return float(floor + w * np.logaddexp(0.0,
                                                   (self._sigma - floor) / w))
         dlogm = np.log10(np.asarray(Mh, dtype=float)) - SIGMA_LOGMH_PIVOT
-        line = self._sigma + slope * dlogm
+        return self._above_floor(self._sigma + slope * dlogm)
+
+    def _above_floor(self, line):
+        """``line`` through the softplus above ``sigma_min`` (see
+        :meth:`scatter`)."""
+        from .config import SIGMA_SOFTPLUS_WIDTH as w
+        floor = getattr(self, "sigma_min", 0.0)
         # logaddexp(0, t) = ln(1 + e^t) without overflow. The smallest
         # positive float is not a physical floor: it only stops N_cen
         # dividing 0 by 0 if e^(L/w) underflows (L < -37 mag) with no floor.
@@ -845,6 +872,7 @@ class BaseHODModel(HMRModel):
         with ``x`` = :meth:`_selection_variable`, ``s`` =
         ``_selection_sign`` and ``sigma(Mh)`` = :meth:`scatter`, the model's
         scatter parameter (constant unless its halo-mass slope is non-zero).
+        Zero below :attr:`Mh_min` if the model has a ``Tvir_min``.
 
         Parameters
         ----------
@@ -859,8 +887,11 @@ class BaseHODModel(HMRModel):
             Average number of central galaxies
         """
         x_mean = self._cached_selection_variable(Mh)
-        return 0.5 * (1 + erf(self._selection_sign * (x_mean - thresh) /
-                              (np.sqrt(2) * self.scatter(Mh))))
+        N_cen = 0.5 * (1 + erf(self._selection_sign * (x_mean - thresh) /
+                               (np.sqrt(2) * self.scatter(Mh))))
+        if getattr(self, "Tvir_min", 0.0):
+            N_cen = N_cen * (np.asarray(Mh, dtype=float) >= self.Mh_min)
+        return N_cen
 
     def Nsat(self, Mh, thresh):
         """Satellite galaxy occupation function.
@@ -929,12 +960,16 @@ class BaseHODModel(HMRModel):
             self.satellites = bool(kwargs['satellites'])
         if 'sigma_min' in kwargs:
             self.sigma_min = float(kwargs['sigma_min'])
+        if 'Tvir_min' in kwargs:
+            self.Tvir_min = float(kwargs['Tvir_min'] or 0.0)
 
     def __repr__(self):
         slope = (f", {self._sigma_slope_name()}={self._sigma_slope:.3g}"
                  if self._sigma_slope else "")
         floor = (f", sigma_min={self.sigma_min:g}"
                  if getattr(self, "sigma_min", 0.0) else "")
+        floor += (f", Tvir_min={self.Tvir_min:g}"
+                  if getattr(self, "Tvir_min", 0.0) else "")
         return (f"{type(self).__name__}(z={self.z}, eps0={self.eps0:.3f}, "
                 f"Mc={self.Mc:.2e}, a={self.a:.2f}, b={self.b:.2f}, "
                 f"{self._sigma_name}={self._sigma:.2f}{slope}{floor})")
@@ -957,6 +992,9 @@ class BaseHODModel(HMRModel):
         if getattr(self, "sigma_min", 0.0):
             s += (f"  (scatter floor sigma_min = {self.sigma_min:g} "
                   f"{self._sigma_unit}, approached smoothly)\n")
+        if getattr(self, "Tvir_min", 0.0):
+            s += (f"  (no galaxies below Tvir_min = {self.Tvir_min:g} K, "
+                  f"Mh = {self.Mh_min:.2e} M_sun)\n")
         s += f"  Mcut = {self.Mcut:.2e} M_sun\n"
         s += f"  Msat = {self.Msat:.2e} M_sun\n"
         s += f"  asat = {self.asat:.2f}\n"
@@ -969,6 +1007,24 @@ class BaseHODModel(HMRModel):
                 s += f"  {k} = {v}\n"
         s += "="*50
         return s
+
+
+def duty_cycle_scatter(Mh, a, Mload, f_duty, Mknee=np.inf):
+    """UV scatter, in mag, of feedback-driven on/off star formation.
+
+    ``sigma_UV = dM_UV sqrt(p (1 - p))``, the standard deviation of a
+    magnitude that is ``dM_UV`` brighter for a fraction ``p = f_duty`` of the
+    time, with ``dM_UV = 2.5 log10(1 + eta)`` and the mass loading
+    ``eta = (v_c / v_0)**(-3 a) = (Mh / Mload)**(-a)`` at fixed redshift:
+    ``a`` is the low-mass SFE slope (SFE ~ 1 / eta) and ``Mload`` the halo
+    mass of circular velocity ``v_0``, where eta = 1. ``p`` and ``1 - p``
+    give the same scatter. The power law only holds below the SFE knee:
+    ``eta = 0``, so no scatter, for ``Mh >= Mknee`` (default: no limit).
+    """
+    Mh = np.asarray(Mh, dtype=float)
+    ln_eta = -a * np.log(Mh / Mload)
+    return (2.5 / np.log(10.0) * np.logaddexp(0.0, ln_eta)
+            * np.sqrt(f_duty * (1.0 - f_duty)) * (Mh < Mknee))
 
 
 class UVHODModel(BaseHODModel, UVHMRModel):
@@ -992,6 +1048,14 @@ class UVHODModel(BaseHODModel, UVHMRModel):
         Halo-mass slope of the scatter, in mag/dex:
         ``sigma_UV(Mh) = sigma_UV + dsigma_UV_dlogMh * log10(Mh / 10**10.5)``
         (see :meth:`~BaseHODModel.scatter`). Default 0 (constant scatter).
+    f_duty : float, optional
+        Duty cycle, in [0, 1], of a scatter set by feedback: that of
+        :func:`duty_cycle_scatter` in quadrature with ``sigma_UV``, which is
+        the whole scatter from the SFE knee ``Mc`` upwards (``dsigma_UV_dlogMh`` is not used). The floor
+        ``sigma_min`` still applies. Default None (not used).
+    Mload : float, optional
+        With ``f_duty``: halo mass in M_sun where the mass loading is 1.
+        Default None (``Mc``, the SFE knee).
     dust : DustModel or None, optional
         Dust attenuation model (see :class:`UVHMRModel`). Default
         :data:`~halogal.dust.DEFAULT_DUST`; ``None`` for no dust.
@@ -1020,10 +1084,48 @@ class UVHODModel(BaseHODModel, UVHMRModel):
     def __init__(self, z, eps0=None, Mc=None, a=None, b=None,
                  sigma_UV=None, Mcut=None, Msat=None, asat=None,
                  dust=DEFAULT_DUST, add_dust=None, dsigma_UV_dlogMh=None,
-                 **kwargs):
+                 f_duty=None, Mload=None, **kwargs):
         super().__init__(z, eps0, Mc, a, b, sigma_UV, Mcut, Msat, asat,
                          sigma_slope=dsigma_UV_dlogMh,
                          dust=dust, add_dust=add_dust, **kwargs)
+        self._set_duty_cycle(f_duty=f_duty, Mload=Mload)
+
+    @classmethod
+    def param_names(cls):
+        """Names of all parameters accepted by :meth:`update_parameters`."""
+        return super().param_names() + ('f_duty', 'Mload')
+
+    def _set_duty_cycle(self, **kwargs):
+        if 'f_duty' in kwargs:
+            f = kwargs['f_duty']
+            if f is not None and not 0.0 <= f <= 1.0:
+                raise ValueError(f"f_duty must be in [0, 1], got {f!r}")
+            self.f_duty = f
+        if 'Mload' in kwargs:
+            self.Mload = kwargs['Mload']
+
+    def update_parameters(self, **kwargs):
+        """Update model parameters (see :meth:`param_names`)."""
+        super().update_parameters(**kwargs)
+        self._set_duty_cycle(**kwargs)
+
+    def scatter(self, Mh):
+        """Scatter in M_UV at fixed halo mass: ``sigma_UV`` and
+        :func:`duty_cycle_scatter` in quadrature, above the floor ``sigma_min``, if the
+        model has an ``f_duty``, else the line of
+        :meth:`BaseHODModel.scatter`."""
+        if getattr(self, "f_duty", None) is None:
+            return super().scatter(Mh)
+        return self._above_floor(np.hypot(self.sigma_UV, duty_cycle_scatter(
+            Mh, self.a, self.Mc if self.Mload is None else self.Mload,
+            self.f_duty, Mknee=self.Mc)))
+
+    def __repr__(self):
+        s = super().__repr__()
+        if getattr(self, "f_duty", None) is None:
+            return s
+        load = "" if self.Mload is None else f", Mload={self.Mload:.2e}"
+        return f"{s[:-1]}, f_duty={self.f_duty:.3g}{load})"
 
     def _selection_variable(self, Mh):
         return self.MUV(Mh)

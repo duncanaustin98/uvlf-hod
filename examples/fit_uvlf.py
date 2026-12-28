@@ -79,6 +79,29 @@ sampling ``sigma_UV_0`` = sigma_UV(10^10.5 Msun, z_p) (sigma_UV prior),
 makes sigma_UV(Mh) the same at every z. ``--sigma-evolution powerlaw``
 gives both their own power law in (1 + z) instead (``sigma_UV_0``,
 ``sigma_UV_1``, ``dsigma_UV_dlogMh_0``, ``dsigma_UV_dlogMh_1``).
+``--sigma-evolution vcirc`` makes the scatter depend on halo circular
+velocity alone (v_c ~ Mh**(1/3) (1 + z)**(1/2)), with no evolution parameter:
+    sigma_UV(Mh, z) = sigma_UV_0 + dsigma_UV_dlogvc * log10(v_c / v_0),
+    log10(v_c / v_0) = 1/3 log10(Mh / 10^10.5) + 1/2 log10((1 + z) / 8),
+``sigma_UV_0`` being its value at v_0, i.e. at 10^10.5 Msun and z = 7
+(whatever z_p), and ``dsigma_UV_dlogvc`` (SIGMA_VC_SLOPE_PRIOR, mag per dex of
+v_c) three times the slope per dex of halo mass; its folders get
+``_sigma=vcirc``.
+``--sigma-evolution duty`` (only with ``--Mc-evolution vcirc``) derives the
+scatter from the feedback that sets the knee, in quadrature with a constant
+``sigma_UV_0``
+fixed at ``--sigma-uv0`` (default 0.3 mag; ``free``: fitted, with prior
+Uniform(0, 10) unless ``--sigma-prior``), with the duty cycle ``f_duty`` = p
+fitted (F_DUTY_PRIOR; p and 1 - p are equivalent), or fixed with ``--f-duty P``
+(0.5 gives the largest scatter for a given dM_UV):
+    sigma_UV(Mh, z)**2 = sigma_UV_0**2 + dM_UV**2 * p (1 - p),
+    dM_UV = 2.5 log10(1 + eta),
+    eta = (v_c / v_0)**(-3 a(z)) = (Mh / Mc7)**(-a) * [(1 + z) / 8]**(-3a/2),
+for Mh below the knee Mc(z), and eta = 0 (sigma_UV = sigma_UV_0) above it,
+eta being the mass loading, the inverse of the low-mass SFE (a: its slope),
+and v_0 the circular velocity of the knee at z = 7 (Mc7 = 10^11.8 Msun, see
+``--Mc-fixed``). The floor ``--sigma-min`` still applies; folders get
+``_sigma=duty``, and ``_fduty=<p>``, ``_sigmaUV0=<s>`` if those are fixed.
 Folders of the linear form get ``_linear=sigma_UV``. Without ``--sigma-mh``
 the slope is left out of the fit, the folders and the run settings
 altogether, so earlier runs resume as before; ``--sigma-mh`` runs go in
@@ -118,6 +141,15 @@ literature range sigma_UV in [0, 1.5] with ``--sigma-prior 1e-3 1.5``
     python examples/fit_uvlf.py --z all --joint --sigma-mh         # sigma(Mh, z)
     python examples/fit_uvlf.py --z 7 --sigma-mh anchors           # 2 masses
     python examples/fit_uvlf.py --z all --joint --sigma-mh anchors
+
+``--tvir-min [T]`` (K; 1e4, the atomic-cooling limit, if no value is given)
+leaves haloes below that virial temperature without galaxies. Otherwise the
+model puts a galaxy in every halo down to 10^6 Msun, and a scatter rising
+steeply towards low mass can fill the UVLF with those. The minimum halo mass
+is a fixed circular velocity (~17 km/s for 1e4 K), so it falls with z as
+(1 + z)**(-3/2): ~1.3e8 Msun at z = 7 for 1e4 K. It is printed for every
+fitted z, recorded as ``"tvir_min"`` in the run settings and adds
+``_TvirMin=<T>`` to the folder name. Default: no limit, as in earlier runs.
 
 The dust choice is part of the output folder name (``..._dust=<choice>``) and of
 the run settings stored with the chain, so fits with different dust are
@@ -402,12 +434,15 @@ from halogal.inference import (  # noqa: E402
     DynestySampler,
 )
 from halogal.inference.parametrization import (  # noqa: E402
-    HOD_PARAM_SPEC, LINEAR_IN_LOG10, sigma_line_at)
-from halogal.config import SIGMA_ANCHOR_LOGMH  # noqa: E402
+    HOD_PARAM_SPEC, LINEAR_IN_LOG10, SIGMA_DUTY, SIGMA_VC_SLOPE,
+    sigma_line_at)
+from halogal.config import (SIGMA_ANCHOR_LOGMH,  # noqa: E402
+                            SIGMA_LOGMH_PIVOT)
 from halogal.dust import (DEFAULT_DUST, BetaDust, LinearBetaMUV,  # noqa: E402
                           NoDust, SwitchZBetaMUV, resolve_dust)
 from halogal.luminosity import MUV_from_SFR  # noqa: E402
-from halogal.model import HODModel, Observables  # noqa: E402
+from halogal.model import (HODModel, Observables,  # noqa: E402
+                           duty_cycle_scatter)
 from literature_data import (  # noqa: E402
     DEFAULT_LITERATURE, LITERATURE, literature_redshifts, literature_tag,
     load_literature_uvlf)
@@ -493,6 +528,15 @@ def output_root(lit_names=(), z_tags=None):
 SAT_NAMES = ("logMcut", "logMsat", "asat")
 #: Halo-mass slope of sigma_UV (dropped without --sigma-mh).
 SIGMA_SLOPE = "dsigma_UV_dlogMh"
+#: Its slope per dex of v_c, fitted instead with --sigma-evolution vcirc: the
+#: prior is that of SIGMA_SLOPE, as v_c ~ Mh^(1/3) makes it 3 times larger.
+SIGMA_VC_SLOPE_PRIOR = Uniform(3 * PRIORS[SIGMA_SLOPE].low,
+                               3 * PRIORS[SIGMA_SLOPE].high)
+#: Duty cycle p of --sigma-evolution duty: the scatter ~ sqrt(p (1 - p)) is the
+#: same for p and 1 - p, so only one half is sampled.
+F_DUTY_PRIOR = Uniform(0.0, 0.5)
+#: Default, fixed value in mag of its constant term sigma_UV_0 (--sigma-uv0).
+SIGMA_UV0 = 0.3
 #: sigma_UV at the two anchor halo masses (only with --sigma-mh anchors,
 #: which drops sigma_UV and SIGMA_SLOPE instead).
 SIGMA_ANCHORS = ("sigma_UV_Mlo", "sigma_UV_Mhi")
@@ -529,6 +573,11 @@ class FixedSpec(dict):
     """
     satellites = True
     sigma_mh = None
+    # --sigma-evolution of a joint fit (only used for the plot notes)
+    sigma_evolution = None
+    # its --f-duty and --sigma-uv0: the fixed values, None if fitted
+    f_duty = None
+    sigma_uv0 = None
     # (LO, HI) of a --sigma-prior flat prior on the scatter values, or None
     # for the default PRIORS (only used for the folder label)
     sigma_prior = None
@@ -544,7 +593,7 @@ def fit_names(spec):
 
 
 def fixed_spec(fix_args=(), free_args=(), satellites=False, sigma_mh=None,
-               sigma_prior=None, sigma_min=0.0):
+               sigma_prior=None, sigma_min=0.0, tvir_min=0.0):
     """Fixed parameters as ``{name: value or None}``, None = Shuntov+25 at z.
 
     Starts from :data:`FIXED_SHUNTOV`. Each item of ``fix_args`` is ``NAME``
@@ -618,6 +667,7 @@ def fixed_spec(fix_args=(), free_args=(), satellites=False, sigma_mh=None,
     out.sigma_mh = sigma_mh
     out.sigma_prior = None if sigma_prior is None else tuple(sigma_prior)
     out.sigma_min = float(sigma_min or 0.0)
+    out.tvir_min = float(tvir_min or 0.0)
     return out
 
 
@@ -635,7 +685,7 @@ def fixed_label(spec, source="evo", dust=None):
     ``all_free[_dust=<dust>][_nosat][_sigmaMh...]``: no Shuntov+25 values are
     used, so the source is left out. A ``--sigma-prior LO HI`` adds
     ``_sigmaPrior=<LO>-<HI>``, then a scatter floor ``--sigma-min s > 0``
-    ``_sigmaMin=<s>``.
+    ``_sigmaMin=<s>``, and ``--tvir-min T`` ``_TvirMin=<T>``.
     """
     if spec:
         base = "fixed=" + "+".join(spec) + f"_shuntov25_{source}"
@@ -650,7 +700,9 @@ def fixed_label(spec, source="evo", dust=None):
             + ("" if sigma_prior is None else
                f"_sigmaPrior={sigma_prior[0]:g}-{sigma_prior[1]:g}")
             + (f"_sigmaMin={getattr(spec, 'sigma_min', 0.0):g}"
-               if getattr(spec, "sigma_min", 0.0) else ""))
+               if getattr(spec, "sigma_min", 0.0) else "")
+            + (f"_TvirMin={spec.tvir_min:g}"
+               if getattr(spec, "tvir_min", 0.0) else ""))
 
 
 def _prior_record(prior):
@@ -893,6 +945,10 @@ for _n, _sym in _PL_SYMBOLS.items():
                                  rf"/{_sym}\,|_{{z_{{\rm lo}}}}$")
 
 
+LABELS[SIGMA_DUTY] = r"$f_{\rm duty}$"
+LABELS[SIGMA_VC_SLOPE] = r"${\rm d}\sigma_{\rm UV}/{\rm d}\log_{10}v_{\rm c}$"
+
+
 # Shuntov et al. 2025 (A&A 699, A231), Table 2 (Appendix B): posterior
 # medians of the HOD parameters in each redshift bin (Halpha at z~4.3 and
 # z~5.4, [OIII] at z~7.3). Sampling-space names: a = beta, b = gamma,
@@ -966,7 +1022,9 @@ def param_priors(args=None):
     lims = getattr(args, "sigma_prior", None)
     floor = float(getattr(args, "sigma_min", 0.0) or 0.0)
     if lims is None and floor > 0.0:
-        lims = (floor, PRIORS["sigma_UV"].high)
+        # (--sigma-evolution duty: sigma_UV_0 is only part of the scatter)
+        lims = (0.0 if getattr(args, "sigma_evolution", None) == "duty"
+                else floor, PRIORS["sigma_UV"].high)
     if lims is not None:
         for name in ("sigma_UV", *SIGMA_ANCHORS):
             priors[name] = Uniform(*lims)
@@ -1019,7 +1077,17 @@ def satellite_lines(spec):
 
     return (([] if getattr(spec, "satellites", True)
              else ["no satellites (centrals only)"])
-            + ({"slope": [rf"$\sigma_{{\rm UV}}$ at $\log_{{10}}M_{{\rm h}} = "
+            + ([rf"no galaxies below $T_{{\rm vir}} = {spec.tvir_min:g}$ K"]
+               if getattr(spec, "tvir_min", 0.0) else [])
+            + ([r"$\sigma_{\rm UV}^2 = \sigma_{{\rm UV},0}^2 + "
+                r"[2.5\log_{10}(1+\eta)]^2\,p(1-p)$,"
+                "\n" r"$\eta = (v_{\rm c}/v_0)^{-3a}$ ($0$ for $M_{\rm h}\geq M_c$), $p = f_{\rm duty}$"
+                + ("" if getattr(spec, "f_duty", None) is None
+                   else f" = {spec.f_duty:g}")
+                + ("" if getattr(spec, "sigma_uv0", None) is None else
+                   "\n" rf"$\sigma_{{{{\rm UV}},0}} = {spec.sigma_uv0:g}$ mag")]
+               if getattr(spec, "sigma_evolution", None) == "duty" else
+               {"slope": [rf"$\sigma_{{\rm UV}}$ at $\log_{{10}}M_{{\rm h}} = "
                           rf"{SIGMA_LOGMH_PIVOT:g}$, linear in "
                           rf"$\log_{{10}}M_{{\rm h}}$"],
                 "anchors": [rf"$\sigma_{{\rm UV}}$ linear in "
@@ -1573,7 +1641,9 @@ def model_kwargs(args):
     explicitly as the model default is a floor of 0.3: ``args`` without
     ``sigma_min`` (runs rebuilt from before the option) get 0, no floor."""
     return {"dust": dust_model(args.dust), "satellites": args.satellites,
-            "sigma_min": float(getattr(args, "sigma_min", 0.0) or 0.0)}
+            "sigma_min": float(getattr(args, "sigma_min", 0.0) or 0.0),
+            **({"Tvir_min": float(args.tvir_min)}
+               if getattr(args, "tvir_min", 0.0) else {})}
 
 
 #: Other accepted ``--dust`` names, mapped to the DUST_CHOICES key they mean.
@@ -2066,6 +2136,7 @@ def run_settings(args, params, dataset):
         settings["satellites"] = False
     settings.update(sigma_mh_settings(args))
     settings.update(sigma_min_settings(args))
+    settings.update(tvir_min_settings(args))
     return json.loads(json.dumps(settings))  # normalise as stored
 
 
@@ -2074,6 +2145,25 @@ def sigma_min_settings(args):
     without one, so the settings of runs made before the option match."""
     floor = float(getattr(args, "sigma_min", 0.0) or 0.0)
     return {"sigma_min": floor} if floor else {}
+
+
+def tvir_min_settings(args):
+    """Run-settings entry of ``--tvir-min``; empty without it, so the settings
+    of runs made before the option match."""
+    T = float(getattr(args, "tvir_min", 0.0) or 0.0)
+    return {"tvir_min": T} if T else {}
+
+
+def print_mh_min(args, zs):
+    """Print the minimum halo mass of ``--tvir-min`` at each fitted z."""
+    if not getattr(args, "tvir_min", 0.0):
+        return
+    from halogal.cosmology import virial_temperature_mass
+
+    print(f"No galaxies in haloes below T_vir = {args.tvir_min:g} K "
+          "(--tvir-min): log10(Mh_min/Msun) = " + ", ".join(
+              f"{np.log10(virial_temperature_mass(args.tvir_min, z)):.2f} "
+              f"(z = {z:g})" for z in zs))
 
 
 def sigma_mh_settings(args):
@@ -2384,12 +2474,19 @@ MC_FIXED_LOGMC = 11.8
 # the anchors is too in log10 Mh, so sigma_UV(Mh, z) stays inside the prior
 # (e.g. --sigma-prior 1e-3 1.5) over the whole box SIGMA_ANCHOR_LOGMH x
 # [z_lo, z_hi]. Its mass slope then evolves with z too.
-SIGMA_EVOLUTION_CHOICES = ("shared", "anchored", "linear", "powerlaw")
+# --sigma-evolution vcirc (--sigma-mh slope): sigma_UV_0 at z = SIGMA_VCIRC_Z,
+# linear in log10 v_c with slope SIGMA_VC_SLOPE (ModelParametrization's
+# sigma_vcirc).
+# duty (--sigma-mh slope, --Mc-evolution vcirc): derived from the feedback mass
+# loading, with the duty cycle SIGMA_DUTY (ModelParametrization's sigma_duty).
+SIGMA_EVOLUTION_CHOICES = ("shared", "anchored", "linear", "powerlaw", "vcirc",
+                           "duty")
+SIGMA_VCIRC_Z = 7.0
 # Valid --sigma-evolution per scatter form, the first the default: anchors
-# (shared, anchored), --sigma-mh slope (linear, powerlaw), constant sigma_UV
+# (shared, anchored), --sigma-mh slope (linear, powerlaw, vcirc), constant sigma_UV
 # (powerlaw, linear).
 SIGMA_EVOLUTION_FORMS = {"anchors": ("shared", "anchored"),
-                         "slope": ("linear", "powerlaw"),
+                         "slope": ("linear", "powerlaw", "vcirc", "duty"),
                          None: ("powerlaw", "linear")}
 # Redshift evolution of the joint fits (--evolution): 'powerlaw' (the
 # default) gives power laws in (1 + z). 'linear' (opt-in) makes eps0, Mc and
@@ -2484,7 +2581,8 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
                            slope_evolution="ratio", mc_evolution="fixed",
                            sigma_evolution="shared", a_evolution="anchored",
                            mc_fixed=MC_FIXED_LOGMC, evolution="powerlaw",
-                           d1pz_prior=None):
+                           d1pz_prior=None, f_duty=None,
+                           sigma_uv0=SIGMA_UV0):
     """ParameterSet of a joint power-law fit, and the role of each name.
 
     Free parameters (not in ``spec``): ``<x>_0`` with prior ``priors[x]``
@@ -2509,7 +2607,13 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
     gets ``logMc_0`` fixed at ``mc_fixed`` (log10 Mc at MC_FIXED_Z, its
     own pivot: see :func:`joint_pivots`) and ``logMc_1`` with
     EXPONENT_PRIOR; with ``mc_evolution="vcirc"`` only that fixed
-    ``logMc_0``, its exponent being derived (:func:`mc_vcirc`). Fixed
+    ``logMc_0``, its exponent being derived (:func:`mc_vcirc`). With
+    ``sigma_evolution="vcirc"`` the scatter gets only ``sigma_UV_0`` (at
+    SIGMA_VCIRC_Z; :func:`sigma_vcirc`) and its slope with circular velocity,
+    ``dsigma_UV_dlogvc``, with SIGMA_VC_SLOPE_PRIOR; with ``"duty"``
+    ``sigma_UV_0`` (a constant term) and ``f_duty``, fixed at the arguments
+    ``sigma_uv0`` and ``f_duty`` or, if None, free with prior
+    ``priors["sigma_UV"]`` and F_DUTY_PRIOR. Fixed
     ones: their linear-law coefficients, the Shuntov+25 ones (``None`` in
     ``spec``) or slope 0 and the explicit value. Walkers start at
     :func:`shuntov_powerlaw` where inside the prior.
@@ -2531,6 +2635,7 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
     # --sigma-evolution linear: sigma_UV linear in 1+z about z_p and its mass
     # slope (if any) constant in z
     sigma_linear = sigma_evolution == "linear" and not anchors_mode
+    sigma_vc = sigma_evolution == "vcirc" and not anchors_mode
     linear_z = evolution == "linear"
     d1pz_prior = D1PZ_PRIOR if d1pz_prior is None else d1pz_prior
     exp_prior = EXPONENT_PRIOR if exponent_prior is None else exponent_prior
@@ -2561,6 +2666,24 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
                                         value=start[name] if ok else None))
             continue
         amp, exp = f"{sample}_0", f"{sample}_1"
+        if sigma_evolution == "duty" and sample in ("sigma_UV", SIGMA_SLOPE):
+            if sample == "sigma_UV":   # a constant and the duty cycle
+                ok = np.isfinite(amp_prior.logpdf(start[amp]))
+                if sigma_uv0 is None:
+                    params.append(Parameter(amp, amp_prior,
+                                            value=start[amp] if ok else None))
+                else:
+                    params.append(Parameter(amp, fixed=True,
+                                            value=float(sigma_uv0)))
+                    roles[amp] = (sample, "sigma_uv0")
+                if f_duty is None:
+                    params.append(Parameter(SIGMA_DUTY, F_DUTY_PRIOR,
+                                            value=0.2))
+                else:
+                    params.append(Parameter(SIGMA_DUTY, fixed=True,
+                                            value=float(f_duty)))
+                    roles[SIGMA_DUTY] = (sample, "f_duty")
+            continue
         if shared and sample in SIGMA_ANCHORS:
             ok = np.isfinite(amp_prior.logpdf(start[amp]))
             params.append(Parameter(amp, amp_prior,
@@ -2573,6 +2696,19 @@ def build_joint_parameters(spec, source, zs, z_pivot, no_evolve=(),
             evo, evo_prior = f"{sample}_d1pz", d1pz_prior
         else:
             evo, evo_prior = exp, exp_prior
+        if sigma_vc and sample == "sigma_UV":
+            # its evolution follows from the v_c slope: no parameter
+            if sample in no_evolve:
+                raise SystemExit("--no-evolve sigma_UV contradicts "
+                                 "--sigma-evolution vcirc")
+            ok = np.isfinite(amp_prior.logpdf(start[amp]))
+            params.append(Parameter(amp, amp_prior,
+                                    value=start[amp] if ok else None))
+            continue
+        if sigma_vc and sample == SIGMA_SLOPE:   # per dex of v_c instead
+            params.append(Parameter(SIGMA_VC_SLOPE, SIGMA_VC_SLOPE_PRIOR,
+                                    value=3 * start[amp]))
+            continue
         if (linear_z or sigma_linear) and sample == SIGMA_SLOPE:
             # the mass slope of the scatter is constant in z
             ok = np.isfinite(amp_prior.logpdf(start[amp]))
@@ -2675,11 +2811,35 @@ def mc_vcirc(params):
     return "logMc_0" in names and not names & {"logMc_1", "logMc_d1pz"}
 
 
+def sigma_vcirc(params):
+    """Whether the scatter of a joint fit is linear in log10 of the circular
+    velocity (``--sigma-evolution vcirc``), i.e. has the slope
+    SIGMA_VC_SLOPE. The ``sigma_vcirc`` of ModelParametrization."""
+    return any(p.name == SIGMA_VC_SLOPE for p in params.parameters)
+
+
+def sigma_duty(params):
+    """Whether the scatter of a joint fit is a constant in quadrature with a term set by the
+    feedback mass loading and a duty cycle (``--sigma-evolution duty``), i.e. has the parameter
+    SIGMA_DUTY. The ``sigma_duty`` of ModelParametrization."""
+    return any(p.name == SIGMA_DUTY for p in params.parameters)
+
+
+def duty_fixed(params):
+    """``{name: value}`` of the fixed scatter parameters of a joint fit with
+    ``--sigma-evolution duty`` (``--f-duty``, ``--sigma-uv0``), else empty."""
+    return {p.name: float(p.value) for p in params.fixed_params
+            if sigma_duty(params) and p.name in (SIGMA_DUTY, "sigma_UV_0")}
+
+
 def joint_pivots(params):
     """Parameters of a joint fit normalised at a redshift of their own,
     ``{name: z}`` (the ``pivots`` of ModelParametrization): logMc at
-    MC_FIXED_Z with ``--Mc-evolution fixed`` or ``vcirc``, else none."""
-    return {} if mc_fixed_value(params) is None else {"logMc": MC_FIXED_Z}
+    MC_FIXED_Z with ``--Mc-evolution fixed`` or ``vcirc``, and sigma_UV at
+    SIGMA_VCIRC_Z with ``--sigma-evolution vcirc``, else none."""
+    return {**({} if mc_fixed_value(params) is None
+               else {"logMc": MC_FIXED_Z}),
+            **({"sigma_UV": SIGMA_VCIRC_Z} if sigma_vcirc(params) else {})}
 
 
 def linear_names(params):
@@ -2694,7 +2854,9 @@ def anchor_label(params, evolution="powerlaw"):
     ``params``, e.g. ``_anchored=a_ratio=b``, then (power-law evolution
     only) the parameters linear in 1+z (``_linear=sigma_UV``) and, with
     ``--Mc-evolution fixed``, ``_logMcz7=11.8`` (``vcirc``:
-    ``_logMcz7=11.8_Mc=vcirc``). Empty for none. The default
+    ``_logMcz7=11.8_Mc=vcirc``), and ``_sigma=vcirc`` (``duty``) with
+    ``--sigma-evolution vcirc`` (``duty``, then
+    ``_fduty=0.5_sigmaUV0=0.3`` if fixed). Empty for none. The default
     ``evolution`` names earlier runs as they were."""
     mc = mc_fixed_value(params)
     linear_z = evolution == "linear"
@@ -2704,7 +2866,12 @@ def anchor_label(params, evolution="powerlaw"):
             ("ratio", ratio_names(params)),
             ("linear", [] if linear_z else linear_names(params)))
         if names) + ("" if mc is None else f"_logMcz{MC_FIXED_Z:g}={mc:g}") + (
-            "_Mc=vcirc" if mc_vcirc(params) else "")
+            "_Mc=vcirc" if mc_vcirc(params) else "") + (
+            "_sigma=vcirc" if sigma_vcirc(params) else
+            "_sigma=duty" if sigma_duty(params) else "") + (
+            "".join(f"_{tag}={duty_fixed(params)[n]:g}" for n, tag in (
+                (SIGMA_DUTY, "fduty"), ("sigma_UV_0", "sigmaUV0"))
+                if n in duty_fixed(params)))
 
 
 def joint_params_record(params, roles, zs, z_pivot, source):
@@ -2712,6 +2879,8 @@ def joint_params_record(params, roles, zs, z_pivot, source):
     :func:`params_record`, plus ``model``, ``z_pivot`` and, for a parameter
     with a pivot of its own, ``z_pivot_<name>``)."""
     import json
+
+    params_fixed = {p.name: float(p.value) for p in params.fixed_params}
 
     def where(name):
         hod, method = roles[name]
@@ -2722,6 +2891,10 @@ def joint_params_record(params, roles, zs, z_pivot, source):
         if method == "sigma_linear":
             return ("--sigma-evolution linear (mass slope of sigma_UV "
                     "constant in z)")
+        if method == "f_duty":
+            return f"--f-duty {params_fixed[name]:g} (constant in z)"
+        if method == "sigma_uv0":
+            return f"--sigma-uv0 {params_fixed[name]:g} (constant in z)"
         if method == "Mc_fixed":
             return (f"--Mc-evolution fixed (log10 Mc at z = {MC_FIXED_Z:g}; "
                     "exponent free)")
@@ -2779,12 +2952,21 @@ def joint_run_settings(args, params, datasets, zs=None):
         settings["satellites"] = False
     settings.update(sigma_mh_settings(args))
     settings.update(sigma_min_settings(args))
+    settings.update(tvir_min_settings(args))
     if getattr(args, "evolution", "powerlaw") == "linear":
         settings["evolution"] = "linear"   # (absent: power laws, older runs)
     if joint_pivots(params):   # only recorded when used, so older runs match
         settings["pivots"] = joint_pivots(params)
     if mc_vcirc(params):
         settings["Mc_evolution"] = "vcirc"
+    if sigma_vcirc(params):
+        settings["sigma_evolution"] = "vcirc"
+    if sigma_duty(params):
+        settings["sigma_evolution"] = "duty"
+        # the form of the scatter, so that runs of its earlier versions (a
+        # linear sum, or the mass loading at every halo mass) are not resumed
+        settings["sigma_UV_0_sum"] = "quadrature"
+        settings["mass_loading"] = "Mh < Mc(z)"
     return json.loads(json.dumps(settings))
 
 
@@ -2811,7 +2993,8 @@ def plot_params_vs_z(result, like, zs, source, ref, path, n_draws=200,
     shown = [sample for _, sample, *_ in HOD_PARAM_SPEC
              if (any(f"{sample}{s}" in result.parameter_set.names
                      for s in ("_0", "_1", "_zlo"))
-                 or (sample == "logMc" and par.knee_vcirc))
+                 or (sample == "logMc" and par.knee_vcirc)
+                 or (sample == "sigma_UV" and par.sigma_duty))
              # with anchors, sigma_UV_1 is their shared exponent
              and not (anchors_mode and sample == "sigma_UV")]
     z_grid = np.linspace(min(zs) - 0.5, max(zs) + 0.5, 56)
@@ -2824,6 +3007,11 @@ def plot_params_vs_z(result, like, zs, source, ref, path, n_draws=200,
             if sample in SIGMA_ANCHORS:   # converted to sigma_UV + slope
                 logm = SIGMA_ANCHOR_LOGMH[SIGMA_ANCHORS.index(sample)]
                 v = np.array([sigma_line_at(r, logm) for r in rows])
+            elif sample == "sigma_UV" and par.sigma_duty:   # at 10^10.5
+                v = np.array([np.hypot(
+                    r[model], 0.0 if r[SIGMA_DUTY] is None else duty_cycle_scatter(
+                        10 ** SIGMA_LOGMH_PIVOT, r["a"], r["Mload"],
+                        r[SIGMA_DUTY], Mknee=r["Mc"])) for r in rows])
             else:
                 v = np.array([r[model] for r in rows])
             out[sample] = np.log10(v) if is_log else v
@@ -2854,7 +3042,7 @@ def plot_params_vs_z(result, like, zs, source, ref, path, n_draws=200,
         if shared_exp:
             exp = "sigma_UV_1"
         anchored = f"{sample}_zlo" in result.names
-        if not anchored:
+        if not anchored and not (sample == "sigma_UV" and par.sigma_duty):
             zp = par.pivot_of(sample)
             ax.axvline(zp, color="0.4", ls=":", lw=1,
                        label=f"pivot $z_p={zp:g}$")
@@ -2890,6 +3078,27 @@ def plot_params_vs_z(result, like, zs, source, ref, path, n_draws=200,
                 txt += ("\n" + rf"$= {q50:.2f}^{{+{q84 - q50:.2f}}}"
                         rf"_{{-{q50 - q16:.2f}}}$"
                         + (f" at $z = {z:g}$" if len(ends) > 1 else ""))
+        elif sample == "sigma_UV" and par.sigma_duty:
+            txt = (r"at $10^{10.5}M_\odot$: $[\sigma_{{\rm UV},0}^2 + "
+                   r"\Delta M_{\rm UV}^2\,p(1-p)]^{1/2}$")
+            for n, sym in (("sigma_UV_0", r"\sigma_{{\rm UV},0}"),
+                           (SIGMA_DUTY, r"f_{\rm duty}")):
+                if n not in result.names:   # --f-duty / --sigma-uv0 VALUE
+                    v = duty_fixed(result.parameter_set)[n]
+                    txt += "\n" rf"${sym} = {v:g}$ (fixed)"
+                    continue
+                q16, q50, q84 = np.percentile(
+                    result.samples[:, result.names.index(n)], [16, 50, 84])
+                txt += ("\n" rf"${sym} = {q50:.2f}^{{+{q84 - q50:.2f}}}"
+                        rf"_{{-{q50 - q16:.2f}}}$")
+        elif sample == "sigma_UV" and par.sigma_vcirc:
+            q16, q50, q84 = np.percentile(
+                result.samples[:, result.names.index(SIGMA_VC_SLOPE)],
+                [16, 50, 84])
+            txt = (r"at $10^{10.5}M_\odot$; $\sigma_{\rm UV} = "
+                   r"\sigma_{{\rm UV},0} + s\,\log_{10}(v_{\rm c}/v_0)$"
+                   "\n" rf"$s = {q50:.2f}^{{+{q84 - q50:.2f}}}"
+                   rf"_{{-{q50 - q16:.2f}}}$ mag/dex")
         elif f"{sample}_d1pz" in result.names:
             j = result.names.index(f"{sample}_d1pz")
             q16, q50, q84 = np.percentile(result.samples[:, j], [16, 50, 84])
@@ -3110,6 +3319,11 @@ def make_joint_plots(result, burnin, chain_source, ctx):
     a, like, zs = ctx["args"], ctx["like"], ctx["zs"]
     ref, spec, source = ctx["ref"], ctx["spec"], a.shuntov
     truths = shuntov_powerlaw(source, zs, a.z_pivot)
+    for n, zn in joint_pivots(result.parameter_set).items():
+        truths[f"{n}_0"] = shuntov25_values(zn, source)[n]
+    truths[SIGMA_VC_SLOPE] = 3 * truths[f"{SIGMA_SLOPE}_0"]
+    if sigma_duty(result.parameter_set):   # not their total scatter
+        del truths["sigma_UV_0"]
     plot_corner(
         result, truths, a.outdir / "corner.pdf",
         header=("EPOCHS-v2 UVLF, joint fit\n$z = "
@@ -3134,6 +3348,12 @@ def make_joint_plots(result, burnin, chain_source, ctx):
                       else "\n" r"exponent $= \epsilon_0\,{\rm exp.}/a - 3/2$"
                       if mc_vcirc(result.parameter_set)
                       else "\nits exponent from there"))
+                + ("\n" + rf"{LABELS['sigma_UV_0']}: at $z = {SIGMA_VCIRC_Z:g}$;"
+                   "\n" r"$\sigma_{\rm UV}$ linear in $\log_{10}v_{\rm c}$"
+                   if sigma_vcirc(result.parameter_set) else "")
+                + ("\n" + rf"{LABELS['sigma_UV_0']}: $\sigma_{{{{\rm UV}},0}}$,"
+                   " constant in $z$" if sigma_duty(result.parameter_set)
+                   and "sigma_UV_0" in result.names else "")
                 + f"\nred: {ref} (power-law\napproximation over these z)"),
         fixed_txt="\n".join(joint_fixed_lines(spec, source, ref,
                                               a.no_evolve)))
@@ -3250,7 +3470,9 @@ def run_joint(args):
     """
     zs = args.redshifts
     spec = fixed_spec(args.fix, args.free, args.satellites, args.sigma_mh,
-                      args.sigma_prior, args.sigma_min)
+                      args.sigma_prior, args.sigma_min, args.tvir_min)
+    spec.sigma_evolution = args.sigma_evolution
+    spec.f_duty, spec.sigma_uv0 = args.f_duty, args.sigma_uv0
     evolving = [n for n in fit_names(spec) if n not in spec and n in PRIORS]
     if spec.sigma_mh == "anchors":   # one exponent for the whole sigma_UV
         evolving = [n for n in evolving if n not in SIGMA_ANCHORS] + (
@@ -3268,6 +3490,7 @@ def run_joint(args):
     extra = args.extra_lit
     lit_only = literature_only_bins(extra, zs)
     zs = sorted(set(zs) | set(lit_only))
+    print_mh_min(args, zs)
     print(f"Joint fit of z = {', '.join(f'{z:g}' for z in zs)}"
           + (f" (z = {', '.join(f'{z:g}' for z in lit_only)}: "
              "literature only)" if lit_only else "")
@@ -3317,7 +3540,8 @@ def run_joint(args):
         mc_evolution=args.mc_evolution,
         sigma_evolution=args.sigma_evolution,
         a_evolution=args.a_evolution, mc_fixed=args.mc_fixed,
-        evolution=args.evolution, d1pz_prior=d1pz_prior(args))
+        evolution=args.evolution, d1pz_prior=d1pz_prior(args),
+        f_duty=args.f_duty, sigma_uv0=args.sigma_uv0)
     anchored, ratios = anchored_names(params), ratio_names(params)
     if args.evolution == "linear":
         print(f"Slope prior A_d1pz (each parameter linear in 1+z): "
@@ -3388,7 +3612,9 @@ def run_joint(args):
                              z_lo=min(zs), z_hi=max(zs),
                              sigma_anchors=spec.sigma_mh == "anchors",
                              pivots=joint_pivots(params),
-                             knee_vcirc=mc_vcirc(params)),
+                             knee_vcirc=mc_vcirc(params),
+                             sigma_vcirc=sigma_vcirc(params),
+                             sigma_duty=sigma_duty(params)),
         hmf_points=args.hmf_points,
         model_kwargs=model_kwargs(args))
     ctx = dict(args=args, like=like, zs=zs, ref=ref, spec=spec,
@@ -3717,7 +3943,17 @@ def parse_args():
                          "sigma_UV(10^10.5 Msun) = sigma_UV_0 + sigma_UV_d1pz "
                          "[(1+z)/(1+z_p) - 1] and the mass slope constant "
                          "in z; "
-                         "'powerlaw': both a power law in (1+z). With "
+                         "'powerlaw': both a power law in (1+z); 'vcirc': "
+                         "sigma_UV_0 + dsigma_UV_dlogvc log10(v_c/v_0), a "
+                         "function of circular velocity alone (no evolution "
+                         "parameter), v_0 being v_c at 10^10.5 Msun and z = "
+                         f"{SIGMA_VCIRC_Z:g}; 'duty' (only with --Mc-evolution "
+                         "vcirc): sigma_UV_0 in quadrature with 2.5 log10(1 + eta) "
+                         "sqrt(p (1-p)), with sigma_UV_0 constant, p = "
+                         "f_duty and eta = "
+                         "(v_c/v_0)^(-3a) the mass loading of the feedback "
+                         "that sets the knee, v_0 being v_c of the knee at z = "
+                         f"{MC_FIXED_Z:g}. With "
                          "--sigma-mh anchors: 'shared' (default): each "
                          "anchor at z_p, with one exponent sigma_UV_1 for "
                          "the whole line; 'anchored': each at the lowest "
@@ -3725,6 +3961,16 @@ def parse_args():
                          "sigma_UV_Mhi_zlo, _zhi, each with the sigma_UV "
                          "prior). Constant sigma_UV: 'powerlaw' (default) "
                          "or 'linear'")
+    ap.add_argument("--f-duty", dest="f_duty", default=None, metavar="P",
+                    help="--sigma-evolution duty: fix the duty cycle at P in "
+                         "[0, 1]; 'free' (default) fits it with prior "
+                         f"{F_DUTY_PRIOR!r}. Folders get _fduty=P if fixed")
+    ap.add_argument("--sigma-uv0", dest="sigma_uv0", default=None,
+                    metavar="MAG",
+                    help="--sigma-evolution duty: fix the constant term "
+                         f"sigma_UV_0 at MAG >= 0 (default {SIGMA_UV0:g}), or "
+                         "'free' to fit it (prior Uniform(0, 10), or "
+                         "--sigma-prior). Folders get _sigmaUV0=MAG if fixed")
     ap.add_argument("--sigma-prior", dest="sigma_prior", type=float,
                     nargs=2, default=None, metavar=("LO", "HI"),
                     help="flat prior Uniform(LO, HI) on every scatter value "
@@ -3743,6 +3989,13 @@ def parse_args():
                          "priors, Uniform(SIGMA, 10), unless --sigma-prior. "
                          "Part of the run settings; a floor "
                          "adds _sigmaMin=SIGMA to the folder name")
+    ap.add_argument("--tvir-min", dest="tvir_min", type=float, nargs="?",
+                    const=1e4, default=0.0, metavar="T",
+                    help="no galaxies in haloes below virial temperature T "
+                         "in K (1e4, the atomic-cooling limit, if T is not "
+                         "given); the minimum halo mass falls as "
+                         "(1+z)^(-3/2). Part of the run settings; adds "
+                         "_TvirMin=T to the folder name. Default: no limit")
     ap.add_argument("--no-evolve", action="append", default=[],
                     metavar="NAME",
                     help="--joint: keep free parameter NAME constant in z "
@@ -3891,8 +4144,45 @@ def parse_args():
             ap.error("--sigma-evolution anchored evolves sigma_UV with z; "
                      "--no-evolve sigma_UV already keeps both anchors "
                      "constant in z (and so inside their prior)")
+        if args.sigma_evolution == "duty":
+            if args.mc_evolution != "vcirc":
+                ap.error("--sigma-evolution duty needs --Mc-evolution vcirc")
+            if set(args.no_evolve) & {"sigma_UV", SIGMA_SLOPE}:
+                ap.error("--sigma-evolution duty sets the evolution of "
+                         "sigma_UV: drop --no-evolve sigma_UV")
+        if args.sigma_evolution in ("vcirc", "duty"):
+            if "sigma_UV" in args.no_evolve:
+                ap.error("--sigma-evolution vcirc sets the evolution of "
+                         "sigma_UV: drop --no-evolve sigma_UV")
+            if any(f.partition("=")[0].strip() in ("sigma_UV", SIGMA_SLOPE)
+                   for f in args.fix):
+                ap.error(f"--sigma-evolution {args.sigma_evolution} sets "
+                         "sigma_UV and its slope: they cannot be fixed")
     if args.sigma_evolution is None:
         args.sigma_evolution = forms[0]
+    for dest, default, high in (("f_duty", "free", 1.0),
+                                ("sigma_uv0", SIGMA_UV0, np.inf)):
+        opt, value = "--" + dest.replace("_", "-"), getattr(args, dest)
+        if args.sigma_evolution != "duty":
+            if value is not None:
+                ap.error(f"{opt} only applies to --sigma-evolution duty")
+            continue
+        value = default if value is None else value
+        if value == "free":
+            setattr(args, dest, None)   # fitted
+            continue
+        try:
+            value = float(value)
+        except ValueError:
+            value = np.nan
+        if not (0.0 <= value <= high and np.isfinite(value)):
+            ap.error(f"{opt} needs a number "
+                     + ("in [0, 1]" if high == 1.0 else ">= 0") + " or 'free'")
+        setattr(args, dest, value)
+    if (args.sigma_evolution == "duty" and args.sigma_uv0 is not None
+            and args.sigma_prior is not None):
+        ap.error("--sigma-prior with --sigma-evolution duty needs "
+                 "--sigma-uv0 free")
     if args.d1pz_prior is not None:
         if not (args.joint and (args.evolution == "linear"
                                 or args.sigma_evolution == "linear")):
@@ -3907,6 +4197,8 @@ def parse_args():
         args.sigma_min = SIGMA_MIN
     if not args.sigma_min >= 0.0:
         ap.error("--sigma-min needs SIGMA >= 0")
+    if not 0.0 <= args.tvir_min < np.inf:
+        ap.error("--tvir-min needs T >= 0")
     if args.ns_slices is not None:
         if args.ns_slices < 1:
             ap.error("--ns-slices must be a positive integer")
@@ -3928,7 +4220,8 @@ def run_redshift(args):
     """
     z = args.z
     spec = fixed_spec(args.fix, args.free, args.satellites, args.sigma_mh,
-                      args.sigma_prior, args.sigma_min)
+                      args.sigma_prior, args.sigma_min, args.tvir_min)
+    print_mh_min(args, [args.z])
 
     shuntov = shuntov25_values(z, args.shuntov)
     ref = shuntov_label(args.shuntov)
@@ -4498,6 +4791,19 @@ def main():
           + ("; sigma_UV linear in 1+z about z_p, its mass slope constant in "
              "z (--sigma-evolution linear)"
              if args.joint and args.sigma_evolution == "linear" else "")
+          + ("; a function of circular velocity alone, sigma_UV_0 + "
+             "dsigma_UV_dlogvc x log10(v_c/v_0), v_0 = v_c(10^10.5 Msun, "
+             f"z = {SIGMA_VCIRC_Z:g}) (--sigma-evolution vcirc)"
+             if args.joint and args.sigma_evolution == "vcirc" else "")
+          + ("; replaced by sigma_UV_0 in quadrature with "
+             "2.5 log10(1 + eta) sqrt(p (1-p)), "
+             "sigma_UV_0 constant, p = f_duty, eta "
+             "= (v_c/v_0)^(-3a), v_0 = v_c of the SFE knee at z = "
+             f"{MC_FIXED_Z:g} (--sigma-evolution duty), f_duty "
+             + ("free" if args.f_duty is None else f"= {args.f_duty:g} (fixed)")
+             + ", sigma_UV_0 " + ("free" if args.sigma_uv0 is None else
+                                  f"= {args.sigma_uv0:g} mag (fixed)")
+             if args.joint and args.sigma_evolution == "duty" else "")
           + (f"; prior Uniform({args.sigma_prior[0]:g}, "
              f"{args.sigma_prior[1]:g}) (--sigma-prior)"
              if args.sigma_prior is not None else "")

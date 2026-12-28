@@ -2,7 +2,9 @@
 
 import numpy as np
 from colossus.cosmology import cosmology as colossus_cosmology
+from colossus.halo import mass_so
 from colossus.lss import mass_function, bias
+from colossus.utils import constants as colossus_constants
 
 from .config import HMF_NUM_POINTS
 
@@ -28,6 +30,40 @@ def current_h():
     which silently biased masses and amplitudes.
     """
     return colossus_cosmology.getCurrent().h
+
+
+def virial_temperature_mass(Tvir, z, mu=0.6, mdef='vir'):
+    """Halo mass of a given virial temperature at redshift z.
+
+    From ``T_vir = mu m_p V_c^2 / (2 k_B)`` with ``V_c^2 = G M / R_vir``
+    (Barkana & Loeb 2001, eq. 26) and the virial overdensity ``mdef`` of the
+    active Colossus cosmology. In matter domination this is
+    ``M ~ Tvir^(3/2) (1 + z)^(-3/2)``: a fixed circular velocity, about
+    17 km/s for ``Tvir = 1e4`` K, the atomic-cooling limit.
+
+    Parameters
+    ----------
+    Tvir : float
+        Virial temperature in K
+    z : float
+        Redshift
+    mu : float, optional
+        Mean molecular weight. Default 0.6 (ionised primordial gas; 1.22 if
+        neutral, which lowers the mass by a factor of 2.9).
+    mdef : str, optional
+        Mass definition. Default 'vir', that of the halo mass function.
+
+    Returns
+    -------
+    M : float
+        Halo mass in M_sun (physical units)
+    """
+    # k_B / m_p in (km/s)^2 / K
+    Vc2 = 2.0 * Tvir / mu * 8.254398e-3
+    # threshold density in M_sun h^2 / kpc^3; G in kpc (km/s)^2 / M_sun
+    rho = mass_so.densityThreshold(z, mdef)
+    M_h = (Vc2 / colossus_constants.G) ** 1.5 / np.sqrt(4.0 / 3.0 * np.pi * rho)
+    return float(M_h / current_h())
 
 
 def get_halo_mass_function(z, M_min=6, M_max=15, num_points=None,

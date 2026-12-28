@@ -270,6 +270,49 @@ class TestParametrization:
         assert ModelParametrization("powerlaw", knee_vcirc=True)\
             .params_for_redshift({}, 9.0)["Mc"] == pytest.approx(lin["Mc"])
 
+    def test_sigma_vcirc_depends_on_vc_only(self):
+        # sigma_UV_0 at 10^10.5 Msun and its own pivot z = 7; the same scatter
+        # at every z for haloes of equal v_c ~ Mh^(1/3) (1+z)^(1/2)
+        from halogal.inference.parametrization import sigma_line_at
+        ps = ParameterSet([
+            Parameter("sigma_UV_0", Uniform(0.3, 10)),
+            Parameter("dsigma_UV_dlogvc", Uniform(-6, 6))])
+        mp = ModelParametrization("powerlaw", ps, z_pivot=2.0,
+                                  pivots={"sigma_UV": 7.0}, sigma_vcirc=True)
+        named = ps.to_dict([0.9, -2.1])
+        # 1 dex of v_c is 3 dex of halo mass or 2 dex of 1 + z
+        assert sigma_line_at(mp.params_for_redshift(named, 7.0), 13.5) \
+            == pytest.approx(0.9 - 2.1)
+        assert sigma_line_at(mp.params_for_redshift(named, 799.0), 10.5) \
+            == pytest.approx(0.9 - 2.1)
+        at7 = mp.params_for_redshift(named, 7.0)
+        assert at7["sigma_UV"] == pytest.approx(0.9)
+        for z in (2.0, 12.5):
+            p = mp.params_for_redshift(named, z)
+            shift = 1.5 * np.log10((1 + z) / 8.0)
+            assert p["sigma_UV"] == pytest.approx(0.9 - 0.7 * shift)
+            for logm in (9.5, 11.5):   # equal v_c: lower mass at higher z
+                assert sigma_line_at(p, logm - shift) == pytest.approx(
+                    sigma_line_at(at7, logm))
+        # without its two parameters: the linear law (published values)
+        assert ModelParametrization("powerlaw", sigma_vcirc=True)\
+            .params_for_redshift({}, 9.0) == ModelParametrization("powerlaw")\
+            .params_for_redshift({}, 9.0)
+        for extra in ("sigma_UV_1", "sigma_UV_d1pz", "dsigma_UV_dlogMh_0"):
+            with pytest.raises(ValueError, match="dsigma_UV_dlogvc only"):
+                ModelParametrization("powerlaw", ParameterSet(
+                    ps.parameters + [Parameter(extra, Uniform(-1, 1))]),
+                    sigma_vcirc=True)
+        with pytest.raises(ValueError, match="dsigma_UV_dlogvc only"):
+            ModelParametrization("powerlaw", ParameterSet(
+                [Parameter("sigma_UV_0", Uniform(0, 1))]), sigma_vcirc=True)
+        with pytest.raises(ValueError, match="dsigma_UV_dlogvc"):
+            ModelParametrization("powerlaw", ps)   # needs sigma_vcirc
+        for kw in (dict(mode="fixed_z"),
+                   dict(mode="powerlaw", sigma_anchors=True)):
+            with pytest.raises(ValueError, match="sigma_vcirc only"):
+                ModelParametrization(sigma_vcirc=True, **kw)
+
     def test_linear_in_z_form(self):
         # sigma_UV(10^10, z) = sigma_UV_0 + sigma_UV_d1pz [(1+z)/(1+z_p) - 1],
         # with the mass slope constant in z (exponent fixed at 0)

@@ -4,6 +4,36 @@
 
 ### Added
 
+- **UV scatter from feedback and a duty cycle**: `fit_uvlf.py
+  --sigma-evolution duty` (only with `--Mc-evolution vcirc`;
+  `ModelParametrization(..., knee_vcirc=True, sigma_duty=True)`,
+  `UVHODModel(f_duty=, Mload=)`, `model.duty_cycle_scatter`): `sigma_UV^2
+  = sigma_UV_0^2 + [2.5 log10(1 + eta)]^2 p (1-p)` with the mass loading `eta =
+  (v_c/v_0)^(-3a)`, the inverse of the low-mass SFE, and v_0 the circular
+  velocity of the SFE knee at z = 7, for haloes below the knee Mc(z); eta = 0
+  above it. The constant `sigma_UV_0` is fixed at
+  `--sigma-uv0` (default 0.3 mag), or fitted with `--sigma-uv0 free`
+  (Uniform(0, 10)); the duty cycle p = `f_duty` is
+  fitted (prior Uniform(0, 0.5), as p and 1-p are equivalent), or fixed with
+  `--f-duty P`. Opt-in; folders get `_sigma=duty` (and `_fduty=<p>`,
+  `_sigmaUV0=<s>` if fixed) and the run settings
+  `"sigma_evolution": "duty"`.
+- `CrossCorrelation` caches now also key on `sigma_min` and `Tvir_min`.
+- **Minimum virial temperature of haloes hosting galaxies**: HOD models take
+  `Tvir_min` (K; default 0, no limit), below which haloes have no centrals or
+  satellites, and `fit_uvlf.py` takes `--tvir-min [T]` (1e4 K, the
+  atomic-cooling limit, if no value is given). The minimum halo mass
+  (`model.Mh_min`, `cosmology.virial_temperature_mass(T, z)`) falls as
+  `(1+z)^(-3/2)`, ~1.3e8 M_sun at z = 7 for 1e4 K. Opt-in; folders get
+  `_TvirMin=<T>` and the run settings `"tvir_min"`.
+- **`fit_uvlf.py --sigma-evolution vcirc`** (with `--sigma-mh`;
+  `ModelParametrization(..., sigma_vcirc=True)`): the UV scatter depends on
+  halo circular velocity alone, `sigma_UV(Mh, z) = sigma_UV_0 + s
+  log10(v_c/v_0)`, with `log10(v_c/v_0) = 1/3 log10(Mh/10^10.5) + 1/2
+  log10((1+z)/8)`. The fitted slope s is `dsigma_UV_dlogvc` (mag per dex of
+  v_c, prior Uniform(-6, 6)), in place of `dsigma_UV_dlogMh`; there is no
+  evolution parameter. `sigma_UV_0` is the value at z = 7 whatever the pivot. Opt-in; folders get `_sigma=vcirc` and
+  the run settings `"sigma_evolution": "vcirc"`.
 - **`fit_uvlf.py --Mc-evolution vcirc`** (`ModelParametrization(...,
   knee_vcirc=True)`): the redshift exponent of the SFE knee is derived
   instead of sampled, `Mc(z) = Mc(7) [(1+z)/8]^gamma` with

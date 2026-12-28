@@ -520,6 +520,8 @@ class CrossCorrelation:
         return (
             m.z, m.eps0, m.Mc, m.a, m.b, m.sigma_UV,
             getattr(m, "dsigma_UV_dlogMh", 0.0), m.Mcut, m.Msat, m.asat,
+            getattr(m, "sigma_min", 0.0), getattr(m, "Tvir_min", 0.0),
+            getattr(m, "f_duty", None), getattr(m, "Mload", None),
             m.dust, m.satellites, self.R_cs, self.R_sc, self.R_ss,
             self.sel1.faint, self.sel1.bright,
             self.sel2.faint, self.sel2.bright,
