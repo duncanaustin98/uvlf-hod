@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`fit_uvlf.py --dust-C0 C0 --dust-C1 C1`**: the coefficients of `A_UV =
+  max(0, C0 + C1 beta)` in any `--dust` law, in place of Meurer+99's 4.43 and
+  1.99. Folders and the dust name get `_C0=<C0>_C1=<C1>`, unless both are
+  Meurer+99's. `examples/shell_scripts/run_joint_emcee_dust_C0.sh` runs the
+  fiducial joint emcee fit for a list of intrinsic slopes -C0/C1 at fixed C1.
 - **`fit_uvlf.py --sigma-evolution log1pz`** (with `--sigma-mh`; the
   parameter `dsigma_UV_dlog1pz` of `ModelParametrization`): `sigma_UV(Mh, z) =
   sigma_UV_0 + dsigma_UV_dlogMh log10(Mh/10^10.5) + dsigma_UV_dlog1pz

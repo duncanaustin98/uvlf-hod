@@ -39,6 +39,13 @@ Dust (``--dust``, see :data:`DUST_CHOICES` and ``halogal.dust``):
                         z = 8 slope, -0.15, from z = 8); the default before
                         2026-12-16
     --dust none         no dust
+    --dust-C0 C0, --dust-C1 C1
+                        the A_UV-beta relation A_UV = max(0, C0 + C1 beta) of
+                        any of these laws but none, in place of Meurer+99's
+                        C0 = 4.43, C1 = 1.99 (either one alone leaves the
+                        other at Meurer+99). The intrinsic, dust-free slope
+                        is beta = -C0/C1. Adds ``_C0=<C0>_C1=<C1>`` to the
+                        dust name in the folder, unless both are Meurer+99's
 Satellites are off by default (``--no-satellites``, centrals only): the
 satellite HOD (``logMcut``, ``logMsat``, ``asat``) is dropped from the model
 and the fit (they cannot be given to ``--fix`` / ``--free``), so the UVLF,
@@ -443,7 +450,7 @@ from halogal.inference import (  # noqa: E402
 from halogal.inference.parametrization import (  # noqa: E402
     HOD_PARAM_SPEC, LINEAR_IN_LOG10, SIGMA_DUTY, SIGMA_VC_SLOPE,
     SIGMA_Z_SLOPE, sigma_line_at)
-from halogal.config import (SIGMA_ANCHOR_LOGMH,  # noqa: E402
+from halogal.config import (DUST_C0, DUST_C1, SIGMA_ANCHOR_LOGMH,  # noqa: E402
                             SIGMA_LOGMH_PIVOT)
 from halogal.dust import (DEFAULT_DUST, BetaDust, LinearBetaMUV,  # noqa: E402
                           NoDust, SwitchZBetaMUV, resolve_dust)
@@ -1661,9 +1668,26 @@ def model_kwargs(args):
 DUST_ALIASES = {"default": "b14epochs"}
 
 
+def dust_name(name, c0=None, c1=None):
+    """Name of the ``--dust`` choice ``name`` with ``A_UV = C0 + C1 beta``
+    (``--dust-C0``, ``--dust-C1``; None: the Meurer+99 value), e.g.
+    ``b14epochs_C0=4_C1=1.99``; plain ``name`` if both are Meurer+99's, so
+    that these runs share the folder of those without the options."""
+    c0 = DUST_C0 if c0 is None else float(c0)
+    c1 = DUST_C1 if c1 is None else float(c1)
+    if (c0, c1) == (DUST_C0, DUST_C1):
+        return name
+    return f"{name}_C0={c0!r}_C1={c1!r}".replace(".0_", "_").removesuffix(".0")
+
+
 def dust_model(name):
-    """The dust model of a ``--dust`` choice."""
-    return DUST_CHOICES[name][0]
+    """The dust model of a ``--dust`` choice, or of a :func:`dust_name`."""
+    preset, _, coeffs = name.partition("_C0=")
+    dust = DUST_CHOICES[preset][0]
+    if not coeffs:
+        return dust
+    c0, c1 = (float(c) for c in coeffs.split("_C1="))
+    return dust.with_params(dA_dbeta=c1, beta_intr=-c0 / c1)
 
 
 def dust_setting(name):
@@ -3817,6 +3841,16 @@ def parse_args():
                          "the halogal default), 'epochs' (EPOCHS Paper-1 "
                          "beta-M_UV fits with Meurer+99) or 'none' "
                          "(default: %(default)s)")
+    for coeff, value, what in (
+            ("C0", DUST_C0, "intercept"),
+            ("C1", DUST_C1, "slope, > 0,")):
+        ap.add_argument(f"--dust-{coeff}", dest=f"dust_{coeff.lower()}",
+                        type=float, default=None, metavar=coeff,
+                        help=f"{what} of A_UV = max(0, C0 + C1 beta) in the "
+                             f"--dust law (default {value:g}, Meurer+99); "
+                             "the intrinsic slope is beta = -C0/C1. Other "
+                             "values than Meurer+99's add _C0=.._C1=.. to "
+                             "the dust name in the folder")
     ap.add_argument("--replot", action="store_true",
                     help="remake the plots of an already converged chain "
                          "(by default they are only made if missing)")
@@ -4076,6 +4110,15 @@ def parse_args():
     # one name per dust model, so --dust default and --dust b14epochs share
     # an output folder
     args.dust = DUST_ALIASES.get(args.dust, args.dust)
+    if args.dust_c0 is not None or args.dust_c1 is not None:
+        if args.dust == "none":
+            ap.error("--dust-C0 and --dust-C1 need a dust law, not --dust "
+                     "none")
+        if args.dust_c0 is not None and not np.isfinite(args.dust_c0):
+            ap.error("--dust-C0 needs a finite number")
+        if args.dust_c1 is not None and not 0.0 < args.dust_c1 < np.inf:
+            ap.error("--dust-C1 needs a number > 0")
+        args.dust = dust_name(args.dust, args.dust_c0, args.dust_c1)
     if args.lit:
         unknown = [n for n in args.lit if n not in LITERATURE]
         if unknown:
